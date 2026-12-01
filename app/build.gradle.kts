@@ -12,8 +12,34 @@ android {
         applicationId = "com.calimlimcapital.wholeday"
         minSdk = 26          // Android 8.0 and newer
         targetSdk = 36       // Google Play requires Android 16 (API 36) for new apps
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 4
+        versionName = "0.4"
+    }
+
+    // Wholeday's permanent signing key, supplied by GitHub secrets during cloud builds.
+    // Without the secrets (e.g. a local build) Android's temporary debug key is used instead.
+    val keystorePath = System.getenv("WHOLEDAY_KEYSTORE")
+    val keystorePassword = System.getenv("WHOLEDAY_KEYSTORE_PASSWORD")
+    val hasKey = !keystorePath.isNullOrBlank() && !keystorePassword.isNullOrBlank()
+
+    signingConfigs {
+        if (hasKey) {
+            create("wholeday") {
+                storeFile = file(keystorePath!!)
+                storePassword = keystorePassword
+                keyAlias = "wholeday"
+                keyPassword = keystorePassword
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("debug") {
+            if (hasKey) signingConfig = signingConfigs.getByName("wholeday")
+        }
+        getByName("release") {
+            if (hasKey) signingConfig = signingConfigs.getByName("wholeday")
+        }
     }
 
     buildFeatures {
@@ -31,4 +57,5 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.activity:activity-compose:1.10.1")
+    implementation("com.google.android.gms:play-services-auth:21.2.0")
 }

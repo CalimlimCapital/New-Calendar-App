@@ -21,6 +21,21 @@ jobs:
         with:
           gradle-version: "9.4.1"
 
+      # Unpack Wholeday's signing key from the repository's secrets (never stored in the code).
+      - name: Prepare signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.WHOLEDAY_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.WHOLEDAY_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/wholeday.jks"
+            echo "WHOLEDAY_KEYSTORE=$RUNNER_TEMP/wholeday.jks" >> "$GITHUB_ENV"
+            echo "WHOLEDAY_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "Signing with Wholeday's key."
+          else
+            echo "::warning::Signing secrets not found, so this build uses a temporary key and Google Meet won't work."
+          fi
+
       - name: Build
         run: gradle assembleDebug --stacktrace
 

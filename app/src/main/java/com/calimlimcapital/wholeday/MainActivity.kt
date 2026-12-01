@@ -556,6 +556,7 @@ fun EventDetails(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var confirming by remember { mutableStateOf(false) }
+    var alarmMenu by remember { mutableStateOf(false) }
 
     fun delete(justThisOne: Boolean) {
         scope.launch {
@@ -618,6 +619,21 @@ fun EventDetails(
                         color = Red, fontWeight = FontWeight.SemiBold,
                     )
                 }
+                if (!ev.allDay) {
+                    Box {
+                        TextButton(onClick = { alarmMenu = true }, contentPadding = PaddingValues(0.dp)) {
+                            Text("Set phone alarm  ▾")
+                        }
+                        DropdownMenu(expanded = alarmMenu, onDismissRequest = { alarmMenu = false }) {
+                            alarmChoices.forEach { (minutes, label) ->
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    onClick = { alarmMenu = false; setPhoneAlarm(context, ev, minutes) },
+                                )
+                            }
+                        }
+                    }
+                }
                 if (calendar?.canWrite == true) {
                     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         TextButton(onClick = onEdit, contentPadding = PaddingValues(0.dp)) {
@@ -677,6 +693,12 @@ fun EventEditorScreen(existing: CalendarEvent?, hidden: Set<String>, onCancel: (
     var repeatPreset by remember { mutableStateOf(RepeatPreset.NONE) }
     var customRepeat by remember { mutableStateOf<RepeatRule?>(null) }
     val canSetRepeat = existing == null || !existing.isRepeating
+    var makingLink by remember { mutableStateOf(false) }
+    val createMeetLink = rememberMeetLinkCreator(onBusy = { makingLink = it }) { link ->
+        // Keep any place already typed, and add the Meet link after it.
+        location = if (location.isBlank() || findMeetingLink(location) != null) link else "${location.trim()} · $link"
+        Toast.makeText(context, "Google Meet link added", Toast.LENGTH_SHORT).show()
+    }
     var error by remember { mutableStateOf<String?>(null) }
     var clashWarning by remember { mutableStateOf<List<CalendarEvent>?>(null) }
     var saving by remember { mutableStateOf(false) }
@@ -881,6 +903,14 @@ fun EventEditorScreen(existing: CalendarEvent?, hidden: Set<String>, onCancel: (
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 modifier = Modifier.fillMaxWidth(),
             )
+
+            OutlinedButton(
+                onClick = createMeetLink,
+                enabled = !makingLink,
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) {
+                Text(if (makingLink) "Creating Meet link…" else "Create Google Meet link")
+            }
 
             error?.let { Text(it, color = Red) }
 
