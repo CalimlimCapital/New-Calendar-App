@@ -120,7 +120,10 @@ fun App() {
     LaunchedEffect(hasAccess, setupDone) {
         if (hasAccess && setupDone) {
             DailyAlert.schedule(context)
-            EventAlarms.rescheduleAll(context)
+            withContext(Dispatchers.IO) {
+                EventAlarms.reconcile(context)
+                EventAlarms.rescheduleAll(context)
+            }
         }
     }
 
@@ -575,12 +578,26 @@ fun EventDetails(
         if (!allowed) Toast.makeText(context, "Without notifications, alarms can't ring. You can allow them in Settings.", Toast.LENGTH_LONG).show()
     }
 
+    fun afterAdding(added: EventAlarms.Alarm?) {
+        if (added == null) {
+            Toast.makeText(context, "That time has already passed.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        alarms = EventAlarms.forEvent(context, ev)
+        Toast.makeText(context, "Alarm set for ${EventAlarms.dayTimeText(added.ringAt)}", Toast.LENGTH_SHORT).show()
+        // The alarm rings through a notification, so make sure those are allowed.
+        if (Build.VERSION.SDK_INT >= 33 && !context.has(Manifest.permission.POST_NOTIFICATIONS)) {
+            askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
     fun delete(justThisOne: Boolean) {
         scope.launch {
             val ok = withContext(Dispatchers.IO) {
                 if (justThisOne) PhoneCalendarWriter.deleteOneOccurrence(context, ev.eventId, ev.begin)
                 else PhoneCalendarWriter.deleteEvent(context, ev.eventId)
             }
+            if (ok) withContext(Dispatchers.IO) { EventAlarms.reconcile(context) } // Its alarms go too.
             Toast.makeText(context, if (ok) "Event deleted" else "Couldn't delete this event", Toast.LENGTH_SHORT).show()
             onDeleted()
         }
@@ -636,38 +653,41 @@ fun EventDetails(
                         color = Red, fontWeight = FontWeight.SemiBold,
                     )
                 }
-                if (!ev.allDay) {
-                    alarms.forEach { alarm ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Alarm: ${EventAlarms.dayTimeText(alarm.ringAt)}", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                            TextButton(onClick = {
-                                EventAlarms.remove(context, alarm.id)
-                                alarms = EventAlarms.forEvent(context, ev)
-                            }) { Text("Remove", color = Red) }
-                        }
+                alarms.forEach { alarm ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Alarm: ${EventAlarms.dayTimeText(alarm.ringAt)}", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        TextButton(onClick = {
+                            EventAlarms.remove(context, alarm.id)
+                            alarms = EventAlarms.forEvent(context, ev)
+                        }) { Text("Remove", color = Red) }
                     }
-                    Box {
-                        TextButton(onClick = { alarmMenu = true }, contentPadding = PaddingValues(0.dp)) {
-                            Text(if (alarms.isEmpty()) "Set an alarm  ▾" else "Add another alarm  ▾")
-                        }
-                        DropdownMenu(expanded = alarmMenu, onDismissRequest = { alarmMenu = false }) {
+                }
+                Box {
+                    TextButton(onClick = { alarmMenu = true }, contentPadding = PaddingValues(0.dp)) {
+                        Text(if (alarms.isEmpty()) "Set an alarm  ▾" else "Add another alarm  ▾")
+                    }
+                    DropdownMenu(expanded = alarmMenu, onDismissRequest = { alarmMenu = false }) {
+                        if (ev.allDay) {
+                            EventAlarms.allDayChoices.forEach { (dayOffset, minuteOfDay, label) ->
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    onClick = { alarmMenu = false; afterAdding(EventAlarms.addAllDay(context, ev, dayOffset, minuteOfDay)) },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("On the day at a custom time…") },
+                                onClick = {
+                                    alarmMenu = false
+                                    TimePickerDialog(context, { _, h, min ->
+                                        afterAdding(EventAlarms.addAllDay(context, ev, 0, h * 60 + min))
+                                    }, 8, 0, DateFormat.is24HourFormat(context)).show()
+                                },
+                            )
+                        } else {
                             EventAlarms.choices.forEach { (minutes, label) ->
                                 DropdownMenuItem(
                                     text = { Text(label) },
-                                    onClick = {
-                                        alarmMenu = false
-                                        val added = EventAlarms.add(context, ev, minutes)
-                                        if (added == null) {
-                                            Toast.makeText(context, "That time has already passed.", Toast.LENGTH_SHORT).show()
-                                        } else {
-                                            alarms = EventAlarms.forEvent(context, ev)
-                                            Toast.makeText(context, "Alarm set for ${EventAlarms.dayTimeText(added.ringAt)}", Toast.LENGTH_SHORT).show()
-                                            // The alarm rings through a notification, so make sure those are allowed.
-                                            if (Build.VERSION.SDK_INT >= 33 && !context.has(Manifest.permission.POST_NOTIFICATIONS)) {
-                                                askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                            }
-                                        }
-                                    },
+                                    onClick = { alarmMenu = false; afterAdding(EventAlarms.add(context, ev, minutes)) },
                                 )
                             }
                         }
@@ -780,6 +800,7 @@ fun EventEditorScreen(existing: CalendarEvent?, hidden: Set<String>, onCancel: (
                         context, existing.eventId, title, startMillis, endMillis, allDay, location, rrule)
                 }
             }
+            if (ok && existing != null) withContext(Dispatchers.IO) { EventAlarms.reconcile(context) } // Alarms follow the edit.
             saving = false
             if (ok) {
                 Toast.makeText(context, if (existing == null) "Event added" else "Changes saved", Toast.LENGTH_SHORT).show()

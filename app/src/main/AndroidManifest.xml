@@ -47,6 +47,12 @@
             android:name=".EventAlarmReceiver"
             android:exported="false" />
 
+        <!-- Notices calendar changes so alarms can follow their events. -->
+        <service
+            android:name=".CalendarChangeJob"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <receiver
             android:name=".DailyAlertReceiver"
             android:exported="false">
