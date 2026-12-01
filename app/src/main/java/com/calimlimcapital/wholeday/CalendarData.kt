@@ -141,15 +141,27 @@ object PhoneCalendarReader {
 
 object PhoneCalendarWriter {
 
-    private fun details(title: String, startMillis: Long, endMillis: Long, allDay: Boolean, location: String) =
-        ContentValues().apply {
-            put(Events.TITLE, title.trim())
-            put(Events.DTSTART, startMillis)
+    /**
+     * One-off events store an end time. Repeating events store a repeat rule plus a length
+     * instead (that's how Android, Google and Outlook expect them).
+     */
+    private fun details(
+        title: String, startMillis: Long, endMillis: Long, allDay: Boolean, location: String, rrule: String? = null,
+    ) = ContentValues().apply {
+        put(Events.TITLE, title.trim())
+        put(Events.DTSTART, startMillis)
+        put(Events.ALL_DAY, if (allDay) 1 else 0)
+        put(Events.EVENT_TIMEZONE, if (allDay) "UTC" else ZoneId.systemDefault().id)
+        put(Events.EVENT_LOCATION, location.trim())
+        if (rrule == null) {
             put(Events.DTEND, endMillis)
-            put(Events.ALL_DAY, if (allDay) 1 else 0)
-            put(Events.EVENT_TIMEZONE, if (allDay) "UTC" else ZoneId.systemDefault().id)
-            put(Events.EVENT_LOCATION, location.trim())
+        } else {
+            val seconds = ((endMillis - startMillis) / 1000).coerceAtLeast(60)
+            putNull(Events.DTEND)
+            put(Events.RRULE, rrule)
+            put(Events.DURATION, if (allDay) "P${(seconds / 86400).coerceAtLeast(1)}D" else "P${seconds}S")
         }
+    }
 
     fun addEvent(
         context: Context,
@@ -159,14 +171,15 @@ object PhoneCalendarWriter {
         endMillis: Long,
         allDay: Boolean,
         location: String,
+        rrule: String? = null,
     ): Boolean {
-        val values = details(title, startMillis, endMillis, allDay, location).apply {
+        val values = details(title, startMillis, endMillis, allDay, location, rrule).apply {
             put(Events.CALENDAR_ID, calendarId)
         }
         return context.contentResolver.insert(Events.CONTENT_URI, values) != null
     }
 
-    /** Changes a one-off event. */
+    /** Changes a one-off event (and can turn it into a repeating one). */
     fun updateEvent(
         context: Context,
         eventId: Long,
@@ -175,9 +188,10 @@ object PhoneCalendarWriter {
         endMillis: Long,
         allDay: Boolean,
         location: String,
+        rrule: String? = null,
     ): Boolean {
         val uri = ContentUris.withAppendedId(Events.CONTENT_URI, eventId)
-        return context.contentResolver.update(uri, details(title, startMillis, endMillis, allDay, location), null, null) > 0
+        return context.contentResolver.update(uri, details(title, startMillis, endMillis, allDay, location, rrule), null, null) > 0
     }
 
     /** Changes just one occurrence of a repeating event, leaving the rest of the series alone. */

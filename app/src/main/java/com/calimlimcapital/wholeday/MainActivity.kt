@@ -45,6 +45,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -85,7 +87,6 @@ import java.time.format.DateTimeFormatter
 private val Blue = Color(0xFF1D4ED8)
 private val Red = Color(0xFFB91C1C)
 private val Grey = Color(0xFF475569)
-private const val DAYS_SHOWN = 14L
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -285,6 +286,30 @@ private val timeFormat = DateTimeFormatter.ofPattern("h:mm a")
 
 private fun formatTime(millis: Long) = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).format(timeFormat)
 
+/** The time spans the dropdown offers. */
+enum class ViewRange(val menuLabel: String) {
+    WEEK_1("1 week"), WEEK_2("2 weeks"), WEEK_3("3 weeks"), MONTH_1("1 month"),
+    NEXT_MONTH("Next month"), LAST_MONTH("Last month");
+
+    /** First day shown, and the day after the last one shown. */
+    fun span(today: LocalDate): Pair<LocalDate, LocalDate> = when (this) {
+        WEEK_1 -> today to today.plusWeeks(1)
+        WEEK_2 -> today to today.plusWeeks(2)
+        WEEK_3 -> today to today.plusWeeks(3)
+        MONTH_1 -> today to today.plusMonths(1)
+        NEXT_MONTH -> today.withDayOfMonth(1).plusMonths(1).let { it to it.plusMonths(1) }
+        LAST_MONTH -> today.withDayOfMonth(1).minusMonths(1).let { it to it.plusMonths(1) }
+    }
+
+    fun title(today: LocalDate): String = when (this) {
+        WEEK_1 -> "Next 7 days"
+        WEEK_2 -> "Next 2 weeks"
+        WEEK_3 -> "Next 3 weeks"
+        MONTH_1 -> "Coming month"
+        NEXT_MONTH, LAST_MONTH -> span(today).first.format(DateTimeFormatter.ofPattern("MMMM yyyy"))
+    }
+}
+
 @Composable
 fun CalendarScreen(
     hidden: Set<String>,
@@ -296,15 +321,25 @@ fun CalendarScreen(
     onChanged: () -> Unit,
 ) {
     val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    var range by remember {
+        mutableStateOf(
+            runCatching { ViewRange.valueOf(prefs.getString("range", null) ?: "") }.getOrDefault(ViewRange.WEEK_2)
+        )
+    }
+    var rangeMenu by remember { mutableStateOf(false) }
+    var clashesOnly by remember { mutableStateOf(false) }
     var calendars by remember { mutableStateOf<List<PhoneCalendar>>(emptyList()) }
     var events by remember { mutableStateOf<List<CalendarEvent>?>(null) }
     var selected by remember { mutableStateOf<CalendarEvent?>(null) }
 
-    LaunchedEffect(reloadKey) {
+    val today = LocalDate.now()
+    val (firstDay, dayAfterLast) = range.span(today)
+
+    LaunchedEffect(reloadKey, range) {
         val zone = ZoneId.systemDefault()
-        val today = LocalDate.now(zone)
-        val start = today.atStartOfDay(zone).toInstant().toEpochMilli()
-        val end = today.plusDays(DAYS_SHOWN).atStartOfDay(zone).toInstant().toEpochMilli()
+        val start = firstDay.atStartOfDay(zone).toInstant().toEpochMilli()
+        val end = dayAfterLast.atStartOfDay(zone).toInstant().toEpochMilli()
         val (foundCalendars, foundEvents) = withContext(Dispatchers.IO) {
             PhoneCalendarReader.calendars(context) to PhoneCalendarReader.events(context, start, end)
         }
@@ -312,51 +347,91 @@ fun CalendarScreen(
         events = foundEvents
     }
 
+    BackHandler(enabled = clashesOnly) { clashesOnly = false }
+
     val calendarsById = calendars.associateBy { it.id }
     val shown = events.orEmpty().filter { it.calendarId.toString() !in hidden }
     val conflicts = findConflicts(shown)
-    val today = LocalDate.now()
-    val lastDay = today.plusDays(DAYS_SHOWN - 1)
-    val byDay = shown
+    val listed = if (clashesOnly) shown.filter { it in conflicts } else shown
+    val byDay = listed
         .flatMap { ev -> ev.dates().map { it to ev } }
-        .filter { (day, _) -> !day.isBefore(today) && !day.isAfter(lastDay) }
+        .filter { (day, _) -> !day.isBefore(firstDay) && day.isBefore(dayAfterLast) }
         .groupBy({ it.first }, { it.second })
         .toSortedMap()
     val clashCount = conflicts.size / 2 + conflicts.size % 2
 
     Scaffold(
         floatingActionButton = {
-            ExtendedFloatingActionButton(onClick = onAdd, containerColor = Blue, contentColor = Color.White) {
-                Text("+  Add event", fontWeight = FontWeight.SemiBold)
+            if (!clashesOnly) {
+                ExtendedFloatingActionButton(onClick = onAdd, containerColor = Blue, contentColor = Color.White) {
+                    Text("+  Add event", fontWeight = FontWeight.SemiBold)
+                }
             }
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Next 2 weeks", fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    TextButton(onClick = onManageCalendars) { Text("Calendars") }
-                }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(calendars, key = { it.id }) { cal ->
-                        FilterChip(
-                            selected = cal.id.toString() !in hidden,
-                            onClick = { onToggle(cal.id) },
-                            label = { Text(cal.name) },
-                            leadingIcon = { ColorDot(cal.color, 10) },
-                        )
+                if (clashesOnly) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Clashes", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Red, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { clashesOnly = false }) { Text("Back to all events") }
                     }
-                }
-                if (clashCount > 0) {
                     Text(
-                        if (clashCount == 1) "1 clash coming up. It's marked in red."
-                        else "$clashCount clashes coming up. They're marked in red.",
-                        color = Red, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Color(0xFFFEF2F2), RoundedCornerShape(10.dp))
-                            .padding(12.dp),
+                        "${range.title(today)}: every event that overlaps another. Tap one to edit or delete it.",
+                        fontSize = 14.sp, color = Grey,
                     )
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            Text(
+                                range.title(today) + "  ▾",
+                                fontSize = 28.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable { rangeMenu = true },
+                            )
+                            DropdownMenu(expanded = rangeMenu, onDismissRequest = { rangeMenu = false }) {
+                                ViewRange.entries.forEach { r ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(r.menuLabel, fontWeight = if (r == range) FontWeight.Bold else FontWeight.Normal)
+                                        },
+                                        onClick = {
+                                            range = r
+                                            rangeMenu = false
+                                            prefs.edit().putString("range", r.name).apply()
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        TextButton(onClick = onManageCalendars) { Text("Calendars") }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(calendars, key = { it.id }) { cal ->
+                            FilterChip(
+                                selected = cal.id.toString() !in hidden,
+                                onClick = { onToggle(cal.id) },
+                                label = { Text(cal.name) },
+                                leadingIcon = { ColorDot(cal.color, 10) },
+                            )
+                        }
+                    }
+                    if (clashCount > 0) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFFFEF2F2), RoundedCornerShape(10.dp))
+                                .clickable { clashesOnly = true }
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                if (clashCount == 1) "1 clash coming up." else "$clashCount clashes coming up.",
+                                color = Red, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text("See them  ›", color = Red, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        }
+                    }
                 }
             }
             LazyColumn(
@@ -365,14 +440,19 @@ fun CalendarScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (events != null && byDay.isEmpty()) {
-                    item { Text("Nothing in the next 2 weeks. Tap Add event to plan something.", color = Grey) }
+                    item {
+                        Text(
+                            if (clashesOnly) "No clashes. Nice." else "Nothing here yet. Tap Add event to plan something.",
+                            color = Grey,
+                        )
+                    }
                 }
                 byDay.forEach { (day, dayEvents) ->
                     item(key = "header-$day") {
                         Text(
                             if (day == today) "TODAY" else day.format(dayHeader).uppercase(),
                             fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Grey,
-                            modifier = Modifier.padding(top = 12.dp),
+                            modifier = Modifier.padding(top = 4.dp),
                         )
                     }
                     items(dayEvents) { ev ->
@@ -384,6 +464,7 @@ fun CalendarScreen(
                             onClick = { selected = ev },
                         )
                     }
+                    item(key = "end-$day") { EndOfDay() }
                 }
             }
         }
@@ -398,6 +479,16 @@ fun CalendarScreen(
             onEdit = { selected = null; onEdit(ev) },
             onDeleted = { selected = null; onChanged() },
         )
+    }
+}
+
+/** The thick divider between days, labelled "End of Day". */
+@Composable
+fun EndOfDay() {
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp)) {
+        Text("End of Day", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Grey)
+        Spacer(Modifier.height(4.dp))
+        Box(Modifier.fillMaxWidth().height(4.dp).background(Color(0xFF334155), RoundedCornerShape(2.dp)))
     }
 }
 
@@ -583,6 +674,9 @@ fun EventEditorScreen(existing: CalendarEvent?, hidden: Set<String>, onCancel: (
     var start by remember { mutableStateOf(initialStart) }
     var end by remember { mutableStateOf(initialEnd) }
     var location by remember { mutableStateOf(existing?.location ?: "") }
+    var repeatPreset by remember { mutableStateOf(RepeatPreset.NONE) }
+    var customRepeat by remember { mutableStateOf<RepeatRule?>(null) }
+    val canSetRepeat = existing == null || !existing.isRepeating
     var error by remember { mutableStateOf<String?>(null) }
     var clashWarning by remember { mutableStateOf<List<CalendarEvent>?>(null) }
     var saving by remember { mutableStateOf(false) }
@@ -611,16 +705,18 @@ fun EventEditorScreen(existing: CalendarEvent?, hidden: Set<String>, onCancel: (
 
     fun save() {
         val (startMillis, endMillis) = millisRange()
+        val rule = if (repeatPreset == RepeatPreset.CUSTOM) customRepeat else presetRule(repeatPreset, start.toLocalDate())
+        val rrule = if (canSetRepeat) rule?.toRRule(start, allDay) else null
         saving = true
         scope.launch {
             val ok = withContext(Dispatchers.IO) {
                 when {
                     existing == null -> PhoneCalendarWriter.addEvent(
-                        context, calendarId!!, title, startMillis, endMillis, allDay, location)
+                        context, calendarId!!, title, startMillis, endMillis, allDay, location, rrule)
                     existing.isRepeating -> PhoneCalendarWriter.updateOneOccurrence(
                         context, existing.eventId, existing.begin, title, startMillis, endMillis, allDay, location)
                     else -> PhoneCalendarWriter.updateEvent(
-                        context, existing.eventId, title, startMillis, endMillis, allDay, location)
+                        context, existing.eventId, title, startMillis, endMillis, allDay, location, rrule)
                 }
             }
             saving = false
@@ -768,6 +864,14 @@ fun EventEditorScreen(existing: CalendarEvent?, hidden: Set<String>, onCancel: (
             }
             if (!allDay && end.toLocalDate().isAfter(start.toLocalDate())) {
                 Text("Ends the next day or later.", fontSize = 13.sp, color = Grey)
+            }
+
+            if (canSetRepeat) {
+                Text("Repeat", fontWeight = FontWeight.SemiBold)
+                RepeatPicker(start.toLocalDate(), repeatPreset, customRepeat) { p, r ->
+                    repeatPreset = p
+                    customRepeat = r
+                }
             }
 
             OutlinedTextField(
