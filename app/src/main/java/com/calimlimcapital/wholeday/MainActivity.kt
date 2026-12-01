@@ -76,6 +76,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZoneOffset
@@ -111,7 +112,13 @@ fun App() {
     var setupDone by remember { mutableStateOf(prefs.getBoolean("setupDone", false)) }
     var hidden by remember { mutableStateOf(hiddenCalendars(context)) }
     var adding by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<CalendarEvent?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
+
+    // Make sure tomorrow's 6 AM alert is always set whenever the app is opened.
+    LaunchedEffect(hasAccess, setupDone) {
+        if (hasAccess && setupDone) DailyAlert.schedule(context)
+    }
 
     // Android's own pop-up. Reading and changing calendars are one permission group, so it's one "Allow".
     val askForAccess = rememberLauncherForActivityResult(
@@ -129,7 +136,7 @@ fun App() {
 
     val askForNotifications = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { ConflictCheckWorker.schedule(context) }
+    ) { DailyAlert.schedule(context) }
 
     val toggle: (Long) -> Unit = { id ->
         val key = id.toString()
@@ -150,14 +157,15 @@ fun App() {
                 prefs.edit().putBoolean("askedNotifications", true).apply()
                 askForNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
             } else {
-                ConflictCheckWorker.schedule(context)
+                DailyAlert.schedule(context)
             }
         }
 
-        adding -> AddEventScreen(
+        adding || editing != null -> EventEditorScreen(
+            existing = editing,
             hidden = hidden,
-            onCancel = { adding = false },
-            onSaved = { adding = false; reloadKey++ },
+            onCancel = { adding = false; editing = null },
+            onSaved = { adding = false; editing = null; reloadKey++ },
         )
 
         else -> CalendarScreen(
@@ -165,6 +173,7 @@ fun App() {
             reloadKey = reloadKey,
             onToggle = toggle,
             onAdd = { adding = true },
+            onEdit = { editing = it },
             onManageCalendars = {
                 setupDone = false
                 prefs.edit().putBoolean("setupDone", false).apply()
@@ -282,6 +291,7 @@ fun CalendarScreen(
     reloadKey: Int,
     onToggle: (Long) -> Unit,
     onAdd: () -> Unit,
+    onEdit: (CalendarEvent) -> Unit,
     onManageCalendars: () -> Unit,
     onChanged: () -> Unit,
 ) {
@@ -385,6 +395,7 @@ fun CalendarScreen(
             calendar = calendarsById[ev.calendarId],
             clashesWith = conflicts[ev].orEmpty(),
             onClose = { selected = null },
+            onEdit = { selected = null; onEdit(ev) },
             onDeleted = { selected = null; onChanged() },
         )
     }
@@ -448,6 +459,7 @@ fun EventDetails(
     calendar: PhoneCalendar?,
     clashesWith: List<CalendarEvent>,
     onClose: () -> Unit,
+    onEdit: () -> Unit,
     onDeleted: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -516,11 +528,16 @@ fun EventDetails(
                     )
                 }
                 if (calendar?.canWrite == true) {
-                    TextButton(onClick = { confirming = true }, contentPadding = PaddingValues(0.dp)) {
-                        Text("Delete event", color = Red)
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        TextButton(onClick = onEdit, contentPadding = PaddingValues(0.dp)) {
+                            Text("Edit event")
+                        }
+                        TextButton(onClick = { confirming = true }, contentPadding = PaddingValues(0.dp)) {
+                            Text("Delete event", color = Red)
+                        }
                     }
                 } else {
-                    Text("This calendar is read-only, so the event can't be deleted here.", fontSize = 12.sp, color = Grey)
+                    Text("This calendar is read-only, so the event can't be changed here.", fontSize = 12.sp, color = Grey)
                 }
             }
         },
@@ -533,61 +550,85 @@ fun EventDetails(
     )
 }
 
-// ---------- Screen 4: Add an event ----------
+// ---------- Screen 4: Add or edit an event ----------
 
-private val dateButtonFormat = DateTimeFormatter.ofPattern("EEE, MMM d, yyyy")
+private val dateButtonFormat = DateTimeFormatter.ofPattern("EEE, MMM d")
 private val timeButtonFormat = DateTimeFormatter.ofPattern("h:mm a")
 
 @Composable
-fun AddEventScreen(hidden: Set<String>, onCancel: () -> Unit, onSaved: () -> Unit) {
+fun EventEditorScreen(existing: CalendarEvent?, hidden: Set<String>, onCancel: () -> Unit, onSaved: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val zone = ZoneId.systemDefault()
     BackHandler(onBack = onCancel)
 
+    // Starting values: the event being edited, or "next hour, for one hour" for a new one.
+    val initialStart: LocalDateTime
+    val initialEnd: LocalDateTime
+    if (existing == null) {
+        initialStart = LocalDateTime.now().withMinute(0).withSecond(0).withNano(0).plusHours(1)
+        initialEnd = initialStart.plusHours(1)
+    } else if (existing.allDay) {
+        initialStart = existing.startDate().atTime(9, 0)
+        initialEnd = existing.dates().last().atTime(10, 0)
+    } else {
+        initialStart = LocalDateTime.ofInstant(Instant.ofEpochMilli(existing.begin), zone)
+        initialEnd = LocalDateTime.ofInstant(Instant.ofEpochMilli(existing.end), zone)
+    }
+
     var writable by remember { mutableStateOf<List<PhoneCalendar>>(emptyList()) }
-    var calendarId by remember { mutableStateOf<Long?>(null) }
-    var title by remember { mutableStateOf("") }
-    var allDay by remember { mutableStateOf(false) }
-    var date by remember { mutableStateOf(LocalDate.now()) }
-    val nextHour = LocalTime.now().withMinute(0).withSecond(0).withNano(0).plusHours(1)
-    var startTime by remember { mutableStateOf(nextHour) }
-    var endTime by remember { mutableStateOf(nextHour.plusHours(1)) }
-    var link by remember { mutableStateOf("") }
+    var calendarId by remember { mutableStateOf(existing?.calendarId) }
+    var title by remember { mutableStateOf(existing?.title?.takeIf { it != "(No title)" } ?: "") }
+    var allDay by remember { mutableStateOf(existing?.allDay ?: false) }
+    var start by remember { mutableStateOf(initialStart) }
+    var end by remember { mutableStateOf(initialEnd) }
+    var location by remember { mutableStateOf(existing?.location ?: "") }
     var error by remember { mutableStateOf<String?>(null) }
     var clashWarning by remember { mutableStateOf<List<CalendarEvent>?>(null) }
     var saving by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         val all = withContext(Dispatchers.IO) { PhoneCalendarReader.calendars(context) }.filter { it.canWrite }
-        val visibleFirst = all.sortedBy { it.id.toString() in hidden }
-        writable = visibleFirst
-        calendarId = visibleFirst.firstOrNull()?.id
+        writable = all.sortedBy { it.id.toString() in hidden }
+        if (calendarId == null) calendarId = writable.firstOrNull()?.id
     }
 
-    fun millisRange(): Pair<Long, Long> {
-        return if (allDay) {
-            date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() to
-                date.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-        } else {
-            val zone = ZoneId.systemDefault()
-            date.atTime(startTime).atZone(zone).toInstant().toEpochMilli() to
-                date.atTime(endTime).atZone(zone).toInstant().toEpochMilli()
-        }
+    /** Moving the start keeps the event the same length, so the end moves with it. */
+    fun moveStart(newStart: LocalDateTime) {
+        val length = java.time.Duration.between(start, end).let { if (it.isNegative || it.isZero) java.time.Duration.ofHours(1) else it }
+        start = newStart
+        end = newStart.plus(length)
     }
+
+    fun millisRange(): Pair<Long, Long> =
+        if (allDay) {
+            // All-day events are stored as whole days in UTC; the end is the morning after the last day.
+            start.toLocalDate().atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() to
+                end.toLocalDate().plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        } else {
+            start.atZone(zone).toInstant().toEpochMilli() to end.atZone(zone).toInstant().toEpochMilli()
+        }
 
     fun save() {
-        val (start, end) = millisRange()
+        val (startMillis, endMillis) = millisRange()
         saving = true
         scope.launch {
             val ok = withContext(Dispatchers.IO) {
-                PhoneCalendarWriter.addEvent(context, calendarId!!, title, start, end, allDay, link)
+                when {
+                    existing == null -> PhoneCalendarWriter.addEvent(
+                        context, calendarId!!, title, startMillis, endMillis, allDay, location)
+                    existing.isRepeating -> PhoneCalendarWriter.updateOneOccurrence(
+                        context, existing.eventId, existing.begin, title, startMillis, endMillis, allDay, location)
+                    else -> PhoneCalendarWriter.updateEvent(
+                        context, existing.eventId, title, startMillis, endMillis, allDay, location)
+                }
             }
             saving = false
             if (ok) {
-                Toast.makeText(context, "Event added", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, if (existing == null) "Event added" else "Changes saved", Toast.LENGTH_SHORT).show()
                 onSaved()
             } else {
-                error = "Couldn't save the event. Please try again."
+                error = "Couldn't save. Please try again."
             }
         }
     }
@@ -596,17 +637,20 @@ fun AddEventScreen(hidden: Set<String>, onCancel: () -> Unit, onSaved: () -> Uni
         error = when {
             title.isBlank() -> "Give the event a name."
             calendarId == null -> "There's no calendar on this phone that can take new events."
-            !allDay && !endTime.isAfter(startTime) -> "The end time needs to be after the start time."
-            link.isNotBlank() && !link.trim().startsWith("http") -> "Meeting links start with https://"
+            allDay && end.toLocalDate().isBefore(start.toLocalDate()) -> "The last day can't be before the first day."
+            !allDay && !end.isAfter(start) -> "The end needs to be after the start."
             else -> null
         }
         if (error != null) return
         if (allDay) { save(); return }
-        val (start, end) = millisRange()
+        val (startMillis, endMillis) = millisRange()
         scope.launch {
             val clashes = withContext(Dispatchers.IO) {
-                PhoneCalendarReader.events(context, start, end)
-                    .filter { !it.allDay && it.calendarId.toString() !in hidden && it.begin < end && it.end > start }
+                PhoneCalendarReader.events(context, startMillis, endMillis).filter {
+                    !it.allDay && it.calendarId.toString() !in hidden &&
+                        it.begin < endMillis && it.end > startMillis &&
+                        !(existing != null && it.eventId == existing.eventId && it.begin == existing.begin)
+                }
             }
             if (clashes.isEmpty()) save() else clashWarning = clashes
         }
@@ -621,12 +665,22 @@ fun AddEventScreen(hidden: Set<String>, onCancel: () -> Unit, onSaved: () -> Uni
                     clashes.take(3).forEach {
                         Text("${it.title}, ${formatTime(it.begin)} – ${formatTime(it.end)}", color = Red)
                     }
-                    Text("Add it anyway?")
+                    Text("Save it anyway?")
                 }
             },
-            confirmButton = { TextButton(onClick = { clashWarning = null; save() }) { Text("Add anyway") } },
+            confirmButton = { TextButton(onClick = { clashWarning = null; save() }) { Text("Save anyway") } },
             dismissButton = { TextButton(onClick = { clashWarning = null }) { Text("Change time") } },
         )
+    }
+
+    fun pickDate(current: LocalDate, onPicked: (LocalDate) -> Unit) {
+        DatePickerDialog(context, { _, y, m, d -> onPicked(LocalDate.of(y, m + 1, d)) },
+            current.year, current.monthValue - 1, current.dayOfMonth).show()
+    }
+
+    fun pickTime(current: LocalTime, onPicked: (LocalTime) -> Unit) {
+        TimePickerDialog(context, { _, h, min -> onPicked(LocalTime.of(h, min)) },
+            current.hour, current.minute, DateFormat.is24HourFormat(context)).show()
     }
 
     Scaffold { padding ->
@@ -635,8 +689,19 @@ fun AddEventScreen(hidden: Set<String>, onCancel: () -> Unit, onSaved: () -> Uni
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("New event", fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text(
+                    if (existing == null) "New event" else "Edit event",
+                    fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
+                )
                 TextButton(onClick = onCancel) { Text("Cancel") }
+            }
+
+            if (existing?.isRepeating == true) {
+                Text(
+                    "This event repeats. Your changes apply to this one only.",
+                    fontSize = 14.sp, color = Grey,
+                    modifier = Modifier.fillMaxWidth().background(Color(0xFFF1F5F9), RoundedCornerShape(10.dp)).padding(12.dp),
+                )
             }
 
             OutlinedTextField(
@@ -645,18 +710,18 @@ fun AddEventScreen(hidden: Set<String>, onCancel: () -> Unit, onSaved: () -> Uni
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            Text("Add to", fontWeight = FontWeight.SemiBold)
-            if (writable.isEmpty()) {
-                Text("None of your calendars accept new events.", color = Grey)
-            }
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(writable, key = { it.id }) { cal ->
-                    FilterChip(
-                        selected = cal.id == calendarId,
-                        onClick = { calendarId = cal.id },
-                        label = { Text(cal.name) },
-                        leadingIcon = { ColorDot(cal.color, 10) },
-                    )
+            if (existing == null) {
+                Text("Add to", fontWeight = FontWeight.SemiBold)
+                if (writable.isEmpty()) Text("None of your calendars accept new events.", color = Grey)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(writable, key = { it.id }) { cal ->
+                        FilterChip(
+                            selected = cal.id == calendarId,
+                            onClick = { calendarId = cal.id },
+                            label = { Text(cal.name) },
+                            leadingIcon = { ColorDot(cal.color, 10) },
+                        )
+                    }
                 }
             }
 
@@ -665,41 +730,49 @@ fun AddEventScreen(hidden: Set<String>, onCancel: () -> Unit, onSaved: () -> Uni
                 Switch(checked = allDay, onCheckedChange = { allDay = it })
             }
 
-            OutlinedButton(
-                onClick = {
-                    DatePickerDialog(context, { _, y, m, d -> date = LocalDate.of(y, m + 1, d) },
-                        date.year, date.monthValue - 1, date.dayOfMonth).show()
-                },
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-            ) { Text(date.format(dateButtonFormat)) }
-
-            if (!allDay) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            // Starts
+            Text(if (allDay) "First day" else "Starts", fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedButton(
+                    onClick = { pickDate(start.toLocalDate()) { moveStart(it.atTime(start.toLocalTime())) } },
+                    modifier = Modifier.weight(1f).height(52.dp),
+                ) { Text(start.format(dateButtonFormat)) }
+                if (!allDay) {
                     OutlinedButton(
-                        onClick = {
-                            TimePickerDialog(context, { _, h, min ->
-                                val length = java.time.Duration.between(startTime, endTime)
-                                startTime = LocalTime.of(h, min)
-                                val newEnd = startTime.plus(if (length.isNegative || length.isZero) java.time.Duration.ofHours(1) else length)
-                                endTime = if (newEnd.isAfter(startTime)) newEnd else LocalTime.of(23, 59)
-                            }, startTime.hour, startTime.minute, DateFormat.is24HourFormat(context)).show()
-                        },
+                        onClick = { pickTime(start.toLocalTime()) { moveStart(start.toLocalDate().atTime(it)) } },
                         modifier = Modifier.weight(1f).height(52.dp),
-                    ) { Text("Starts " + startTime.format(timeButtonFormat)) }
-                    OutlinedButton(
-                        onClick = {
-                            TimePickerDialog(context, { _, h, min -> endTime = LocalTime.of(h, min) },
-                                endTime.hour, endTime.minute, DateFormat.is24HourFormat(context)).show()
-                        },
-                        modifier = Modifier.weight(1f).height(52.dp),
-                    ) { Text("Ends " + endTime.format(timeButtonFormat)) }
+                    ) { Text(start.format(timeButtonFormat)) }
                 }
             }
 
+            // Ends (can be a later day, so events can run past midnight)
+            Text(if (allDay) "Last day" else "Ends", fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedButton(
+                    onClick = { pickDate(end.toLocalDate()) { end = it.atTime(end.toLocalTime()) } },
+                    modifier = Modifier.weight(1f).height(52.dp),
+                ) { Text(end.format(dateButtonFormat)) }
+                if (!allDay) {
+                    OutlinedButton(
+                        onClick = {
+                            pickTime(end.toLocalTime()) { picked ->
+                                var newEnd = end.toLocalDate().atTime(picked)
+                                // Picking an earlier time on the same day means "after midnight".
+                                if (!newEnd.isAfter(start) && end.toLocalDate() == start.toLocalDate()) newEnd = newEnd.plusDays(1)
+                                end = newEnd
+                            }
+                        },
+                        modifier = Modifier.weight(1f).height(52.dp),
+                    ) { Text(end.format(timeButtonFormat)) }
+                }
+            }
+            if (!allDay && end.toLocalDate().isAfter(start.toLocalDate())) {
+                Text("Ends the next day or later.", fontSize = 13.sp, color = Grey)
+            }
+
             OutlinedTextField(
-                value = link, onValueChange = { link = it },
-                label = { Text("Zoom or Meet link (optional)") },
-                placeholder = { Text("Paste the meeting link") },
+                value = location, onValueChange = { location = it },
+                label = { Text("Place or Zoom/Meet link (optional)") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 modifier = Modifier.fillMaxWidth(),
@@ -712,7 +785,16 @@ fun AddEventScreen(hidden: Set<String>, onCancel: () -> Unit, onSaved: () -> Uni
                 enabled = !saving,
                 colors = ButtonDefaults.buttonColors(containerColor = Blue),
                 modifier = Modifier.fillMaxWidth().height(56.dp),
-            ) { Text(if (saving) "Saving…" else "Add event", fontSize = 17.sp) }
+            ) {
+                Text(
+                    when {
+                        saving -> "Saving…"
+                        existing == null -> "Add event"
+                        else -> "Save changes"
+                    },
+                    fontSize = 17.sp,
+                )
+            }
         }
     }
 }

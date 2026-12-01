@@ -141,6 +141,16 @@ object PhoneCalendarReader {
 
 object PhoneCalendarWriter {
 
+    private fun details(title: String, startMillis: Long, endMillis: Long, allDay: Boolean, location: String) =
+        ContentValues().apply {
+            put(Events.TITLE, title.trim())
+            put(Events.DTSTART, startMillis)
+            put(Events.DTEND, endMillis)
+            put(Events.ALL_DAY, if (allDay) 1 else 0)
+            put(Events.EVENT_TIMEZONE, if (allDay) "UTC" else ZoneId.systemDefault().id)
+            put(Events.EVENT_LOCATION, location.trim())
+        }
+
     fun addEvent(
         context: Context,
         calendarId: Long,
@@ -148,18 +158,44 @@ object PhoneCalendarWriter {
         startMillis: Long,
         endMillis: Long,
         allDay: Boolean,
-        meetingLink: String,
+        location: String,
     ): Boolean {
-        val values = ContentValues().apply {
+        val values = details(title, startMillis, endMillis, allDay, location).apply {
             put(Events.CALENDAR_ID, calendarId)
-            put(Events.TITLE, title.trim())
-            put(Events.DTSTART, startMillis)
-            put(Events.DTEND, endMillis)
-            put(Events.ALL_DAY, if (allDay) 1 else 0)
-            put(Events.EVENT_TIMEZONE, if (allDay) "UTC" else ZoneId.systemDefault().id)
-            if (meetingLink.isNotBlank()) put(Events.EVENT_LOCATION, meetingLink.trim())
         }
         return context.contentResolver.insert(Events.CONTENT_URI, values) != null
+    }
+
+    /** Changes a one-off event. */
+    fun updateEvent(
+        context: Context,
+        eventId: Long,
+        title: String,
+        startMillis: Long,
+        endMillis: Long,
+        allDay: Boolean,
+        location: String,
+    ): Boolean {
+        val uri = ContentUris.withAppendedId(Events.CONTENT_URI, eventId)
+        return context.contentResolver.update(uri, details(title, startMillis, endMillis, allDay, location), null, null) > 0
+    }
+
+    /** Changes just one occurrence of a repeating event, leaving the rest of the series alone. */
+    fun updateOneOccurrence(
+        context: Context,
+        eventId: Long,
+        occurrenceBegin: Long,
+        title: String,
+        startMillis: Long,
+        endMillis: Long,
+        allDay: Boolean,
+        location: String,
+    ): Boolean {
+        val values = details(title, startMillis, endMillis, allDay, location).apply {
+            put(Events.ORIGINAL_INSTANCE_TIME, occurrenceBegin)
+        }
+        val uri = Uri.withAppendedPath(Events.CONTENT_EXCEPTION_URI, eventId.toString())
+        return context.contentResolver.insert(uri, values) != null
     }
 
     /** Deletes the event, or the whole series if it repeats. */
