@@ -104,5 +104,7 @@ class DailyAlertReceiver : BroadcastReceiver() {
         }
         // Fired, phone restarted, or the time changed: set up the next 6:00 AM.
         DailyAlert.schedule(context)
+        // After a restart or time change, set every event alarm again too.
+        if (intent.action != DailyAlert.ACTION_FIRE) EventAlarms.rescheduleAll(context)
     }
 }

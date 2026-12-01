@@ -1,8 +1,5 @@
 package com.calimlimcapital.wholeday
 
-import android.content.Context
-import android.content.Intent
-import android.provider.AlarmClock
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -19,9 +16,6 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.time.Instant
-import java.time.LocalDateTime
-import java.time.ZoneId
 
 // ---------- Google Meet ----------
 
@@ -98,45 +92,5 @@ fun rememberMeetLinkCreator(onBusy: (Boolean) -> Unit, onLink: (String) -> Unit)
                 }
             }
             .addOnFailureListener { fail("Couldn't reach Google sign-in. ${it.message ?: ""}") }
-    }
-}
-
-// ---------- Phone alarm (Clock app) ----------
-
-/** How early the alarm rings, in minutes before the event starts. */
-val alarmChoices = listOf(0 to "When it starts", 10 to "10 minutes before", 30 to "30 minutes before", 60 to "1 hour before")
-
-/**
- * Sets an alarm in the phone's Clock app. Clock apps only take a time of day (no date),
- * so this works for alarms in the next 24 hours.
- */
-fun setPhoneAlarm(context: Context, ev: CalendarEvent, minutesBefore: Int) {
-    val zone = ZoneId.systemDefault()
-    val ringAt = LocalDateTime.ofInstant(Instant.ofEpochMilli(ev.begin), zone).minusMinutes(minutesBefore.toLong())
-    val now = LocalDateTime.now(zone)
-    when {
-        !ringAt.isAfter(now) -> {
-            Toast.makeText(context, "That time has already passed.", Toast.LENGTH_LONG).show()
-            return
-        }
-        ringAt.isAfter(now.plusHours(24)) -> {
-            Toast.makeText(
-                context,
-                "Phone alarms can only be set up to 24 hours ahead. Try again on the day.",
-                Toast.LENGTH_LONG,
-            ).show()
-            return
-        }
-    }
-    val intent = Intent(AlarmClock.ACTION_SET_ALARM)
-        .putExtra(AlarmClock.EXTRA_HOUR, ringAt.hour)
-        .putExtra(AlarmClock.EXTRA_MINUTES, ringAt.minute)
-        .putExtra(AlarmClock.EXTRA_MESSAGE, ev.title.take(60))
-        .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-    try {
-        context.startActivity(intent)
-        Toast.makeText(context, "Alarm set for ${ringAt.toLocalTime().withSecond(0).withNano(0)}", Toast.LENGTH_SHORT).show()
-    } catch (e: Exception) {
-        Toast.makeText(context, "No clock app found to set the alarm.", Toast.LENGTH_LONG).show()
     }
 }

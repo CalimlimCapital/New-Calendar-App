@@ -118,7 +118,10 @@ fun App() {
 
     // Make sure tomorrow's 6 AM alert is always set whenever the app is opened.
     LaunchedEffect(hasAccess, setupDone) {
-        if (hasAccess && setupDone) DailyAlert.schedule(context)
+        if (hasAccess && setupDone) {
+            DailyAlert.schedule(context)
+            EventAlarms.rescheduleAll(context)
+        }
     }
 
     // Android's own pop-up. Reading and changing calendars are one permission group, so it's one "Allow".
@@ -352,6 +355,8 @@ fun CalendarScreen(
     val calendarsById = calendars.associateBy { it.id }
     val shown = events.orEmpty().filter { it.calendarId.toString() !in hidden }
     val conflicts = findConflicts(shown)
+    // Re-read after the details pop-up closes, in case an alarm was added or removed there.
+    val savedAlarms = remember(selected, reloadKey) { EventAlarms.all(context) }
     val listed = if (clashesOnly) shown.filter { it in conflicts } else shown
     val byDay = listed
         .flatMap { ev -> ev.dates().map { it to ev } }
@@ -461,6 +466,7 @@ fun CalendarScreen(
                             day = day,
                             calendarName = calendarsById[ev.calendarId]?.name ?: "",
                             clashesWith = conflicts[ev].orEmpty(),
+                            alarmTimes = savedAlarms.filter { it.eventId == ev.eventId && it.eventBegin == ev.begin }.map { it.ringAt },
                             onClick = { selected = ev },
                         )
                     }
@@ -498,6 +504,7 @@ fun EventCard(
     day: LocalDate,
     calendarName: String,
     clashesWith: List<CalendarEvent>,
+    alarmTimes: List<Long>,
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -525,6 +532,12 @@ fun EventCard(
                 Text(calendarName, fontSize = 12.sp, color = Grey)
                 if (clash) {
                     Text("Clashes with ${clashesWith.first().title}", fontSize = 12.sp, color = Red, fontWeight = FontWeight.SemiBold)
+                }
+                if (alarmTimes.isNotEmpty()) {
+                    Text(
+                        "Alarm " + alarmTimes.joinToString(", ") { EventAlarms.timeText(it) },
+                        fontSize = 12.sp, color = Blue, fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
             ev.meetingLink?.let { link ->
@@ -557,6 +570,10 @@ fun EventDetails(
     val scope = rememberCoroutineScope()
     var confirming by remember { mutableStateOf(false) }
     var alarmMenu by remember { mutableStateOf(false) }
+    var alarms by remember { mutableStateOf(EventAlarms.forEvent(context, ev)) }
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        if (!allowed) Toast.makeText(context, "Without notifications, alarms can't ring. You can allow them in Settings.", Toast.LENGTH_LONG).show()
+    }
 
     fun delete(justThisOne: Boolean) {
         scope.launch {
@@ -620,15 +637,37 @@ fun EventDetails(
                     )
                 }
                 if (!ev.allDay) {
+                    alarms.forEach { alarm ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Alarm: ${EventAlarms.dayTimeText(alarm.ringAt)}", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            TextButton(onClick = {
+                                EventAlarms.remove(context, alarm.id)
+                                alarms = EventAlarms.forEvent(context, ev)
+                            }) { Text("Remove", color = Red) }
+                        }
+                    }
                     Box {
                         TextButton(onClick = { alarmMenu = true }, contentPadding = PaddingValues(0.dp)) {
-                            Text("Set phone alarm  ▾")
+                            Text(if (alarms.isEmpty()) "Set an alarm  ▾" else "Add another alarm  ▾")
                         }
                         DropdownMenu(expanded = alarmMenu, onDismissRequest = { alarmMenu = false }) {
-                            alarmChoices.forEach { (minutes, label) ->
+                            EventAlarms.choices.forEach { (minutes, label) ->
                                 DropdownMenuItem(
                                     text = { Text(label) },
-                                    onClick = { alarmMenu = false; setPhoneAlarm(context, ev, minutes) },
+                                    onClick = {
+                                        alarmMenu = false
+                                        val added = EventAlarms.add(context, ev, minutes)
+                                        if (added == null) {
+                                            Toast.makeText(context, "That time has already passed.", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            alarms = EventAlarms.forEvent(context, ev)
+                                            Toast.makeText(context, "Alarm set for ${EventAlarms.dayTimeText(added.ringAt)}", Toast.LENGTH_SHORT).show()
+                                            // The alarm rings through a notification, so make sure those are allowed.
+                                            if (Build.VERSION.SDK_INT >= 33 && !context.has(Manifest.permission.POST_NOTIFICATIONS)) {
+                                                askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                            }
+                                        }
+                                    },
                                 )
                             }
                         }
