@@ -35,6 +35,7 @@ import java.time.format.DateTimeFormatter
  */
 @Composable
 fun CalendarGrid(
+    startOnFirstDay: Boolean,
     firstDay: LocalDate,
     dayAfterLast: LocalDate,
     today: LocalDate,
@@ -50,15 +51,18 @@ fun CalendarGrid(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         StepRow(prevLabel, nextLabel, onPrev, onNext, onToday)
-        // Weekday initials, Sunday first.
+        // Weeks starting today begin each row on today's weekday; months begin on Sunday.
+        val leading = if (startOnFirstDay) 0 else firstDay.dayOfWeek.value % 7 // Sunday = 0
+        val gridStart = firstDay.minusDays(leading.toLong())
         Row(Modifier.fillMaxWidth()) {
-            listOf("S", "M", "T", "W", "T", "F", "S").forEach {
-                Text(it, color = Grey, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
+            for (i in 0 until 7) {
+                Text(
+                    gridStart.plusDays(i.toLong()).dayOfWeek.getDisplayName(java.time.format.TextStyle.NARROW, java.util.Locale.getDefault()),
+                    color = Grey, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.weight(1f),
+                )
             }
         }
         val spansMonths = firstDay.month != dayAfterLast.minusDays(1).month
-        val leading = firstDay.dayOfWeek.value % 7 // Sunday = 0
-        val gridStart = firstDay.minusDays(leading.toLong())
         val days = java.time.temporal.ChronoUnit.DAYS.between(gridStart, dayAfterLast).toInt()
         val rows = (days + 6) / 7
         for (r in 0 until rows) {

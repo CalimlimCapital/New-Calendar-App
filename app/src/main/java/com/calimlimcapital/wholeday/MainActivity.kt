@@ -380,14 +380,13 @@ enum class ViewRange(val menuLabel: String) {
     val weeks: Int? get() = when (this) { WEEK_1 -> 1; WEEK_2 -> 2; WEEK_3 -> 3; else -> null }
 
     /**
-     * Calendar view: whole calendar weeks (Sunday to Saturday) or whole months, moved by
-     * [offset] steps with Prev / Next.
+     * Calendar View: week options start from today (7, 14 or 21 days); month options show the
+     * whole month. Moved by [offset] steps with Prev / Next.
      */
     fun calendarSpan(today: LocalDate, offset: Int): Pair<LocalDate, LocalDate> {
         val n = weeks
         if (n != null) {
-            val start = today.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.SUNDAY))
-                .plusWeeks((offset * n).toLong())
+            val start = today.plusWeeks((offset * n).toLong())
             return start to start.plusWeeks(n.toLong())
         }
         val shift = when (this) { NEXT_MONTH -> 1; LAST_MONTH -> -1; else -> 0 } + offset
@@ -438,7 +437,7 @@ enum class ViewRange(val menuLabel: String) {
 }
 
 /** The two ways to look at your events. */
-enum class ViewMode(val label: String) { LIST("Wholeday"), CALENDAR("Grid")
+enum class ViewMode(val label: String) { LIST("Scroll View"), CALENDAR("Calendar View")
 }
 
 @Composable
@@ -662,6 +661,7 @@ fun CalendarScreen(
                 if (isGrid) {
                     item(key = "grid") {
                         CalendarGrid(
+                            startOnFirstDay = range.weeks != null,
                             firstDay = firstDay,
                             dayAfterLast = dayAfterLast,
                             today = today,
