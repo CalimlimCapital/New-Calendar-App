@@ -81,6 +81,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.YearMonth
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -321,7 +322,7 @@ private fun formatTime(millis: Long) = Instant.ofEpochMilli(millis).atZone(ZoneI
 /** The time spans the dropdown offers. */
 enum class ViewRange(val menuLabel: String) {
     WEEK_1("1 week"), WEEK_2("2 weeks"), WEEK_3("3 weeks"), MONTH_1("1 month"),
-    NEXT_MONTH("Next month"), LAST_MONTH("Last month"), MONTH_GRID("Month calendar");
+    NEXT_MONTH("Next month"), LAST_MONTH("Last month");
 
     /** First day shown, and the day after the last one shown. */
     fun span(today: LocalDate): Pair<LocalDate, LocalDate> = when (this) {
@@ -331,7 +332,6 @@ enum class ViewRange(val menuLabel: String) {
         MONTH_1 -> today to today.plusMonths(1)
         NEXT_MONTH -> today.withDayOfMonth(1).plusMonths(1).let { it to it.plusMonths(1) }
         LAST_MONTH -> today.withDayOfMonth(1).minusMonths(1).let { it to it.plusMonths(1) }
-        MONTH_GRID -> today.withDayOfMonth(1).let { it to it.plusMonths(1) }
     }
 
     fun title(today: LocalDate): String = when (this) {
@@ -339,8 +339,38 @@ enum class ViewRange(val menuLabel: String) {
         WEEK_2 -> "Next 2 weeks"
         WEEK_3 -> "Next 3 weeks"
         MONTH_1 -> "Coming month"
-        NEXT_MONTH, LAST_MONTH, MONTH_GRID -> span(today).first.format(DateTimeFormatter.ofPattern("MMMM yyyy"))
+        NEXT_MONTH, LAST_MONTH -> span(today).first.format(DateTimeFormatter.ofPattern("MMMM yyyy"))
     }
+
+    val weeks: Int? get() = when (this) { WEEK_1 -> 1; WEEK_2 -> 2; WEEK_3 -> 3; else -> null }
+
+    /**
+     * Calendar view: whole calendar weeks (Sunday to Saturday) or whole months, moved by
+     * [offset] steps with Prev / Next.
+     */
+    fun calendarSpan(today: LocalDate, offset: Int): Pair<LocalDate, LocalDate> {
+        val n = weeks
+        if (n != null) {
+            val start = today.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.SUNDAY))
+                .plusWeeks((offset * n).toLong())
+            return start to start.plusWeeks(n.toLong())
+        }
+        val shift = when (this) { NEXT_MONTH -> 1; LAST_MONTH -> -1; else -> 0 } + offset
+        val first = YearMonth.from(today).plusMonths(shift.toLong()).atDay(1)
+        return first to first.plusMonths(1)
+    }
+
+    fun calendarTitle(today: LocalDate, offset: Int): String {
+        val (first, after) = calendarSpan(today, offset)
+        if (weeks == null) return first.format(DateTimeFormatter.ofPattern("MMMM yyyy"))
+        val last = after.minusDays(1)
+        val f = DateTimeFormatter.ofPattern("MMM d")
+        return first.format(f) + " – " + last.format(f)
+    }
+}
+
+/** The two ways to look at your events. */
+enum class ViewMode(val label: String) { LIST("Wholeday"), CALENDAR("Calendar")
 }
 
 @Composable
@@ -358,28 +388,37 @@ fun CalendarScreen(
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
-    var range by remember {
-        mutableStateOf(
-            runCatching { ViewRange.valueOf(prefs.getString("range", null) ?: "") }.getOrDefault(ViewRange.WEEK_2)
-        )
+    fun savedRange(key: String, default: ViewRange) =
+        runCatching { ViewRange.valueOf(prefs.getString(key, null) ?: "") }.getOrDefault(default)
+    var viewMode by remember {
+        mutableStateOf(runCatching { ViewMode.valueOf(prefs.getString("view", null) ?: "") }.getOrDefault(ViewMode.LIST))
     }
+    // Each view keeps its own time span.
+    var listRange by remember { mutableStateOf(savedRange("range", ViewRange.WEEK_2)) }
+    var calendarRange by remember { mutableStateOf(savedRange("calendarRange", ViewRange.MONTH_1)) }
+    val range = if (viewMode == ViewMode.LIST) listRange else calendarRange
     var rangeMenu by remember { mutableStateOf(false) }
     var settingsMenu by remember { mutableStateOf(false) }
     var clashesOnly by remember { mutableStateOf(false) }
-    var monthOffset by remember { mutableIntStateOf(0) }
+    var stepOffset by remember { mutableIntStateOf(0) }
     var selectedDay by remember { mutableStateOf(LocalDate.now()) }
     var calendars by remember { mutableStateOf<List<PhoneCalendar>>(emptyList()) }
     var events by remember { mutableStateOf<List<CalendarEvent>?>(null) }
     var selected by remember { mutableStateOf<CalendarEvent?>(null) }
 
     val today = LocalDate.now()
-    val isGrid = range == ViewRange.MONTH_GRID && !clashesOnly
-    val gridMonth = monthFor(today, monthOffset)
+    val isGrid = viewMode == ViewMode.CALENDAR && !clashesOnly
     val (firstDay, dayAfterLast) =
-        if (range == ViewRange.MONTH_GRID) gridMonth.atDay(1) to gridMonth.atDay(1).plusMonths(1) else range.span(today)
-    val title = if (range == ViewRange.MONTH_GRID) gridMonth.atDay(1).format(DateTimeFormatter.ofPattern("MMMM yyyy")) else range.title(today)
+        if (viewMode == ViewMode.CALENDAR) range.calendarSpan(today, stepOffset) else range.span(today)
+    val title = if (viewMode == ViewMode.CALENDAR) range.calendarTitle(today, stepOffset) else range.title(today)
 
-    LaunchedEffect(reloadKey, range, monthOffset) {
+    /** After moving the calendar: keep today selected if it's showing, else the first day. */
+    fun resetSelection(offset: Int) {
+        val (first, after) = range.calendarSpan(today, offset)
+        selectedDay = if (!today.isBefore(first) && today.isBefore(after)) today else first
+    }
+
+    LaunchedEffect(reloadKey, range, stepOffset, viewMode) {
         val zone = ZoneId.systemDefault()
         val start = firstDay.atStartOfDay(zone).toInstant().toEpochMilli()
         val end = dayAfterLast.atStartOfDay(zone).toInstant().toEpochMilli()
@@ -440,11 +479,18 @@ fun CalendarScreen(
                                             Text(r.menuLabel, fontWeight = if (r == range) FontWeight.Bold else FontWeight.Normal)
                                         },
                                         onClick = {
-                                            range = r
-                                            monthOffset = 0
-                                            selectedDay = LocalDate.now()
+                                            if (viewMode == ViewMode.LIST) {
+                                                listRange = r
+                                                prefs.edit().putString("range", r.name).apply()
+                                            } else {
+                                                calendarRange = r
+                                                prefs.edit().putString("calendarRange", r.name).apply()
+                                            }
+                                            stepOffset = 0
+                                            selectedDay = r.calendarSpan(today, 0).let { (f, a) ->
+                                                if (!today.isBefore(f) && today.isBefore(a)) today else f
+                                            }
                                             rangeMenu = false
-                                            prefs.edit().putString("range", r.name).apply()
                                         },
                                     )
                                 }
@@ -473,6 +519,32 @@ fun CalendarScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+                    // Wholeday view (day-by-day list) or Calendar view (grid).
+                    Row(
+                        Modifier.fillMaxWidth().background(SoftBackground, RoundedCornerShape(24.dp)).padding(4.dp),
+                    ) {
+                        ViewMode.entries.forEach { mode ->
+                            val on = mode == viewMode
+                            Text(
+                                mode.label,
+                                color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .background(if (on) Blue else Color.Transparent, RoundedCornerShape(20.dp))
+                                    .clickable {
+                                        viewMode = mode
+                                        prefs.edit().putString("view", mode.name).apply()
+                                        stepOffset = 0
+                                        val r = if (mode == ViewMode.LIST) listRange else calendarRange
+                                        selectedDay = r.calendarSpan(today, 0).let { (f, a) ->
+                                            if (!today.isBefore(f) && today.isBefore(a)) today else f
+                                        }
+                                    }
+                                    .padding(vertical = 10.dp),
+                            )
                         }
                     }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -520,14 +592,15 @@ fun CalendarScreen(
             ) {
                 if (isGrid) {
                     item(key = "grid") {
-                        MonthGrid(
-                            month = gridMonth,
+                        CalendarGrid(
+                            firstDay = firstDay,
+                            dayAfterLast = dayAfterLast,
                             today = today,
                             selected = selectedDay,
                             dotsByDay = byDay.mapValues { (_, evs) -> evs.map { it.color } },
                             clashDays = byDay.filterValues { evs -> evs.any { it in conflicts } }.keys,
-                            onPrev = { monthOffset--; selectedDay = monthFor(today, monthOffset).atDay(1) },
-                            onNext = { monthOffset++; selectedDay = monthFor(today, monthOffset).atDay(1) },
+                            onPrev = { stepOffset--; resetSelection(stepOffset) },
+                            onNext = { stepOffset++; resetSelection(stepOffset) },
                             onSelect = { selectedDay = it },
                         )
                     }

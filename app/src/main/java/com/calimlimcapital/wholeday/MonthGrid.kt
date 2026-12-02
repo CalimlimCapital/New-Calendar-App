@@ -26,16 +26,17 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.LocalDate
-import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 
 /**
- * A calm month grid: just the day numbers, with up to three small dots for days that have
- * events. Tap a day to see its events listed underneath.
+ * A calm calendar grid: just the day numbers, with up to three small dots for days that have
+ * events. Shows whole weeks (Sunday to Saturday) from [firstDay] up to [dayAfterLast]; days
+ * outside that span are left blank. Tap a day to see its events listed underneath.
  */
 @Composable
-fun MonthGrid(
-    month: YearMonth,
+fun CalendarGrid(
+    firstDay: LocalDate,
+    dayAfterLast: LocalDate,
     today: LocalDate,
     selected: LocalDate,
     dotsByDay: Map<LocalDate, List<Int>>,
@@ -56,18 +57,18 @@ fun MonthGrid(
                 Text(it, color = Grey, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
             }
         }
-        val first = month.atDay(1)
-        val leading = first.dayOfWeek.value % 7 // Sunday = 0
-        val cells = leading + month.lengthOfMonth()
-        val rows = (cells + 6) / 7
+        val spansMonths = firstDay.month != dayAfterLast.minusDays(1).month
+        val leading = firstDay.dayOfWeek.value % 7 // Sunday = 0
+        val gridStart = firstDay.minusDays(leading.toLong())
+        val days = java.time.temporal.ChronoUnit.DAYS.between(gridStart, dayAfterLast).toInt()
+        val rows = (days + 6) / 7
         for (r in 0 until rows) {
             Row(Modifier.fillMaxWidth()) {
                 for (c in 0 until 7) {
-                    val index = r * 7 + c - leading
+                    val date = gridStart.plusDays((r * 7 + c).toLong())
                     Box(Modifier.weight(1f).height(48.dp), contentAlignment = Alignment.Center) {
-                        if (index in 0 until month.lengthOfMonth()) {
-                            val date = month.atDay(index + 1)
-                            DayCell(date, date == today, date == selected, dotsByDay[date].orEmpty(), date in clashDays) { onSelect(date) }
+                        if (!date.isBefore(firstDay) && date.isBefore(dayAfterLast)) {
+                            DayCell(date, date == today, date == selected, dotsByDay[date].orEmpty(), date in clashDays, spansMonths) { onSelect(date) }
                         }
                     }
                 }
@@ -79,7 +80,11 @@ fun MonthGrid(
 private val cellLabel = DateTimeFormatter.ofPattern("EEEE, MMMM d")
 
 @Composable
-private fun DayCell(date: LocalDate, isToday: Boolean, isSelected: Boolean, dots: List<Int>, hasClash: Boolean, onClick: () -> Unit) {
+private fun DayCell(
+    date: LocalDate, isToday: Boolean, isSelected: Boolean, dots: List<Int>, hasClash: Boolean,
+    showMonthOnFirst: Boolean, onClick: () -> Unit,
+) {
+    val label = if (showMonthOnFirst && date.dayOfMonth == 1) date.format(DateTimeFormatter.ofPattern("MMM d")) else date.dayOfMonth.toString()
     val primary = MaterialTheme.colorScheme.primary
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -100,8 +105,10 @@ private fun DayCell(date: LocalDate, isToday: Boolean, isSelected: Boolean, dots
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                date.dayOfMonth.toString(),
-                fontSize = 14.sp,
+                // The 1st of a month gets its month name when the grid spans two months.
+                label,
+                fontSize = if (label.length > 2) 11.sp else 14.sp,
+                maxLines = 1,
                 color = if (isToday) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
             )
         }
@@ -112,6 +119,3 @@ private fun DayCell(date: LocalDate, isToday: Boolean, isSelected: Boolean, dots
         }
     }
 }
-
-/** Which month the grid shows for a given offset from this month. */
-fun monthFor(today: LocalDate, offset: Int): YearMonth = YearMonth.from(today).plusMonths(offset.toLong())
