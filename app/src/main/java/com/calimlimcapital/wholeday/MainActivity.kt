@@ -1166,9 +1166,8 @@ fun EventEditorScreen(existing: CalendarEvent?, hidden: Set<String>, onCancel: (
                 OutlinedTextField(
                     value = quickText,
                     onValueChange = { quickText = it; applyQuickAdd(it) },
-                    label = { Text("Quick add") },
-                    placeholder = { Text("Lunch with Sam Friday 1pm") },
-                    supportingText = { Text("Type it the way you'd say it. The fields below fill in as you type.") },
+                    label = { Text("What's happening?") },
+                    supportingText = { Text("Type it the way you'd say it, like \"Dentist Friday 2pm\". The fields below fill in as you type.") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1176,7 +1175,7 @@ fun EventEditorScreen(existing: CalendarEvent?, hidden: Set<String>, onCancel: (
 
             OutlinedTextField(
                 value = title, onValueChange = { title = it },
-                label = { Text("What's happening?") }, singleLine = true,
+                label = { Text("Title") }, singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
 
