@@ -365,7 +365,7 @@ class AlarmRingActivity : ComponentActivity() {
         if (alarm == null) { finish(); return }
 
         setContent {
-            MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF1D4ED8))) {
+            WholedayTheme(dark = true) {
                 Surface(Modifier.fillMaxSize(), color = Color(0xFF0F172A)) {
                     Column(
                         Modifier.fillMaxSize().padding(32.dp),

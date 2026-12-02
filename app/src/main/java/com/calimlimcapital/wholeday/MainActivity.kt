@@ -13,6 +13,7 @@ import android.provider.Settings
 import android.text.format.DateFormat
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -84,17 +85,29 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
-private val Blue = Color(0xFF1D4ED8)
-private val Red = Color(0xFFB91C1C)
-private val Grey = Color(0xFF475569)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         setContent {
-            MaterialTheme(colorScheme = lightColorScheme(primary = Blue)) {
-                App()
+            var themeMode by remember {
+                mutableStateOf(runCatching { ThemeMode.valueOf(prefs.getString("theme", null) ?: "") }.getOrDefault(ThemeMode.SYSTEM))
+            }
+            val dark = isDark(themeMode)
+            // Status bar icons: light on dark backgrounds, dark on light ones.
+            LaunchedEffect(dark) {
+                enableEdgeToEdge(
+                    statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT) { dark },
+                    navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT) { dark },
+                )
+            }
+            WholedayTheme(dark) {
+                App(themeMode = themeMode, onThemeChange = {
+                    themeMode = it
+                    prefs.edit().putString("theme", it.name).apply()
+                })
             }
         }
     }
@@ -104,7 +117,7 @@ private fun Context.has(permission: String) =
     checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
 @Composable
-fun App() {
+fun App(themeMode: ThemeMode, onThemeChange: (ThemeMode) -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
 
@@ -181,6 +194,8 @@ fun App() {
             onToggle = toggle,
             onAdd = { adding = true },
             onEdit = { editing = it },
+            themeMode = themeMode,
+            onThemeChange = onThemeChange,
             onManageCalendars = {
                 setupDone = false
                 prefs.edit().putBoolean("setupDone", false).apply()
@@ -214,7 +229,7 @@ fun WelcomeScreen(wasDenied: Boolean, onStart: () -> Unit) {
                     Text(
                         "We need calendar access to show your events. Tap below to try again, " +
                             "or allow it in your phone's Settings > Apps.",
-                        color = Color(0xFF9A3412),
+                        color = Red,
                     )
                 }
                 Button(onClick = onStart, modifier = Modifier.fillMaxWidth().height(56.dp)) {
@@ -323,6 +338,8 @@ fun CalendarScreen(
     onToggle: (Long) -> Unit,
     onAdd: () -> Unit,
     onEdit: (CalendarEvent) -> Unit,
+    themeMode: ThemeMode,
+    onThemeChange: (ThemeMode) -> Unit,
     onManageCalendars: () -> Unit,
     onChanged: () -> Unit,
 ) {
@@ -334,6 +351,7 @@ fun CalendarScreen(
         )
     }
     var rangeMenu by remember { mutableStateOf(false) }
+    var settingsMenu by remember { mutableStateOf(false) }
     var clashesOnly by remember { mutableStateOf(false) }
     var calendars by remember { mutableStateOf<List<PhoneCalendar>>(emptyList()) }
     var events by remember { mutableStateOf<List<CalendarEvent>?>(null) }
@@ -371,7 +389,7 @@ fun CalendarScreen(
     Scaffold(
         floatingActionButton = {
             if (!clashesOnly) {
-                ExtendedFloatingActionButton(onClick = onAdd, containerColor = Blue, contentColor = Color.White) {
+                ExtendedFloatingActionButton(onClick = onAdd, containerColor = Blue, contentColor = MaterialTheme.colorScheme.onPrimary) {
                     Text("+  Add event", fontWeight = FontWeight.SemiBold)
                 }
             }
@@ -393,7 +411,7 @@ fun CalendarScreen(
                         Box(Modifier.weight(1f)) {
                             Text(
                                 range.title(today) + "  ▾",
-                                fontSize = 28.sp, fontWeight = FontWeight.Bold,
+                                fontSize = 26.sp, fontWeight = FontWeight.Bold,
                                 modifier = Modifier.clickable { rangeMenu = true },
                             )
                             DropdownMenu(expanded = rangeMenu, onDismissRequest = { rangeMenu = false }) {
@@ -411,7 +429,30 @@ fun CalendarScreen(
                                 }
                             }
                         }
-                        TextButton(onClick = onManageCalendars) { Text("Calendars") }
+                        Box {
+                            TextButton(onClick = { settingsMenu = true }) { Text("Settings  ▾") }
+                            DropdownMenu(expanded = settingsMenu, onDismissRequest = { settingsMenu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("Choose calendars") },
+                                    onClick = { settingsMenu = false; onManageCalendars() },
+                                )
+                                Text(
+                                    "Appearance", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Grey,
+                                    modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 4.dp),
+                                )
+                                ThemeMode.entries.forEach { mode ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                (if (mode == themeMode) "✓  " else "     ") + mode.label,
+                                                fontWeight = if (mode == themeMode) FontWeight.Bold else FontWeight.Normal,
+                                            )
+                                        },
+                                        onClick = { settingsMenu = false; onThemeChange(mode) },
+                                    )
+                                }
+                            }
+                        }
                     }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(calendars, key = { it.id }) { cal ->
@@ -427,7 +468,7 @@ fun CalendarScreen(
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .background(Color(0xFFFEF2F2), RoundedCornerShape(10.dp))
+                                .background(ClashBackground, RoundedCornerShape(10.dp))
                                 .clickable { clashesOnly = true }
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -497,7 +538,7 @@ fun EndOfDay() {
     Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp)) {
         Text("End of Day", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Grey)
         Spacer(Modifier.height(4.dp))
-        Box(Modifier.fillMaxWidth().height(4.dp).background(Color(0xFF334155), RoundedCornerShape(2.dp)))
+        Box(Modifier.fillMaxWidth().height(4.dp).background(MaterialTheme.colorScheme.onSurface, RoundedCornerShape(2.dp)))
     }
 }
 
@@ -515,7 +556,7 @@ fun EventCard(
     Card(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
         Row(
             Modifier
-                .background(if (clash) Color(0xFFFEF2F2) else Color.Transparent)
+                .background(if (clash) ClashBackground else Color.Transparent)
                 .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -878,7 +919,7 @@ fun EventEditorScreen(existing: CalendarEvent?, hidden: Set<String>, onCancel: (
                 Text(
                     "This event repeats. Your changes apply to this one only.",
                     fontSize = 14.sp, color = Grey,
-                    modifier = Modifier.fillMaxWidth().background(Color(0xFFF1F5F9), RoundedCornerShape(10.dp)).padding(12.dp),
+                    modifier = Modifier.fillMaxWidth().background(SoftBackground, RoundedCornerShape(10.dp)).padding(12.dp),
                 )
             }
 

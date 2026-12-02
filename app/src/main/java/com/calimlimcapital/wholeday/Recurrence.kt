@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -236,13 +237,13 @@ fun CustomRepeatDialog(start: LocalDate, initial: RepeatRule, onDismiss: () -> U
                             Box(
                                 Modifier
                                     .size(34.dp)
-                                    .background(if (on) Color(0xFF1D4ED8) else Color(0xFFE2E8F0), CircleShape)
+                                    .background(if (on) Blue else SoftBackground, CircleShape)
                                     .clickable { weekDays = if (on) weekDays - d else weekDays + d },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
                                     d.getDisplayName(TextStyle.NARROW, Locale.getDefault()),
-                                    color = if (on) Color.White else Color(0xFF0F172A),
+                                    color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                             }
