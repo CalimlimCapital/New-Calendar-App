@@ -360,6 +360,39 @@ enum class ViewRange(val menuLabel: String) {
         return first to first.plusMonths(1)
     }
 
+    /** Wholeday view: the span starting today, moved by [offset] steps with Prev / Next. */
+    fun listSpan(today: LocalDate, offset: Int): Pair<LocalDate, LocalDate> {
+        val n = weeks
+        if (n != null) {
+            val start = today.plusWeeks((offset * n).toLong())
+            return start to start.plusWeeks(n.toLong())
+        }
+        if (this == MONTH_1) {
+            val start = today.plusMonths(offset.toLong())
+            return start to start.plusMonths(1)
+        }
+        val shift = (if (this == NEXT_MONTH) 1 else -1) + offset
+        val first = YearMonth.from(today).plusMonths(shift.toLong()).atDay(1)
+        return first to first.plusMonths(1)
+    }
+
+    fun listTitle(today: LocalDate, offset: Int): String {
+        if (offset == 0) return title(today)
+        val (first, after) = listSpan(today, offset)
+        if (this == NEXT_MONTH || this == LAST_MONTH) return first.format(DateTimeFormatter.ofPattern("MMMM yyyy"))
+        val f = DateTimeFormatter.ofPattern("MMM d")
+        return first.format(f) + " – " + after.minusDays(1).format(f)
+    }
+
+    /** Button words for moving back and forward, e.g. "Prev week" / "Next week". */
+    val stepLabels: Pair<String, String>
+        get() = when (weeks) {
+            1 -> "Prev week" to "Next week"
+            2 -> "Prev 2 weeks" to "Next 2 weeks"
+            3 -> "Prev 3 weeks" to "Next 3 weeks"
+            else -> "Prev month" to "Next month"
+        }
+
     fun calendarTitle(today: LocalDate, offset: Int): String {
         val (first, after) = calendarSpan(today, offset)
         if (weeks == null) return first.format(DateTimeFormatter.ofPattern("MMMM yyyy"))
@@ -370,7 +403,7 @@ enum class ViewRange(val menuLabel: String) {
 }
 
 /** The two ways to look at your events. */
-enum class ViewMode(val label: String) { LIST("Wholeday"), CALENDAR("Calendar")
+enum class ViewMode(val label: String) { LIST("Wholeday"), CALENDAR("Grid")
 }
 
 @Composable
@@ -409,8 +442,9 @@ fun CalendarScreen(
     val today = LocalDate.now()
     val isGrid = viewMode == ViewMode.CALENDAR && !clashesOnly
     val (firstDay, dayAfterLast) =
-        if (viewMode == ViewMode.CALENDAR) range.calendarSpan(today, stepOffset) else range.span(today)
-    val title = if (viewMode == ViewMode.CALENDAR) range.calendarTitle(today, stepOffset) else range.title(today)
+        if (viewMode == ViewMode.CALENDAR) range.calendarSpan(today, stepOffset) else range.listSpan(today, stepOffset)
+    val title = if (viewMode == ViewMode.CALENDAR) range.calendarTitle(today, stepOffset) else range.listTitle(today, stepOffset)
+    val (prevLabel, nextLabel) = range.stepLabels
 
     /** After moving the calendar: keep today selected if it's showing, else the first day. */
     fun resetSelection(offset: Int) {
@@ -599,8 +633,11 @@ fun CalendarScreen(
                             selected = selectedDay,
                             dotsByDay = byDay.mapValues { (_, evs) -> evs.map { it.color } },
                             clashDays = byDay.filterValues { evs -> evs.any { it in conflicts } }.keys,
+                            prevLabel = prevLabel,
+                            nextLabel = nextLabel,
                             onPrev = { stepOffset--; resetSelection(stepOffset) },
                             onNext = { stepOffset++; resetSelection(stepOffset) },
+                            onToday = { stepOffset = 0; resetSelection(0) }.takeIf { stepOffset != 0 },
                             onSelect = { selectedDay = it },
                         )
                     }
@@ -620,6 +657,17 @@ fun CalendarScreen(
                             clashesWith = conflicts[ev].orEmpty(),
                             alarmTimes = savedAlarms.filter { it.eventId == ev.eventId && it.eventBegin == ev.begin }.map { it.ringAt },
                             onClick = { selected = ev },
+                        )
+                    }
+                }
+                if (!isGrid && !clashesOnly) {
+                    item(key = "steps") {
+                        StepRow(
+                            prevLabel = prevLabel,
+                            nextLabel = nextLabel,
+                            onPrev = { stepOffset-- },
+                            onNext = { stepOffset++ },
+                            onToday = { stepOffset = 0 }.takeIf { stepOffset != 0 },
                         )
                     }
                 }

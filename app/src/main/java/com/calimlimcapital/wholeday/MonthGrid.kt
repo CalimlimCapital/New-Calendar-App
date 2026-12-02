@@ -41,16 +41,15 @@ fun CalendarGrid(
     selected: LocalDate,
     dotsByDay: Map<LocalDate, List<Int>>,
     clashDays: Set<LocalDate>,
+    prevLabel: String,
+    nextLabel: String,
     onPrev: () -> Unit,
     onNext: () -> Unit,
+    onToday: (() -> Unit)?,
     onSelect: (LocalDate) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onPrev) { Text("‹  Prev") }
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = onNext) { Text("Next  ›") }
-        }
+        StepRow(prevLabel, nextLabel, onPrev, onNext, onToday)
         // Weekday initials, Sunday first.
         Row(Modifier.fillMaxWidth()) {
             listOf("S", "M", "T", "W", "T", "F", "S").forEach {
@@ -117,5 +116,17 @@ private fun DayCell(
                 Box(Modifier.size(5.dp).background(if (hasClash) Red else Color(color), CircleShape))
             }
         }
+    }
+}
+
+/** "‹ Prev week   Today   Next week ›" – Today only shows once you've moved away. */
+@Composable
+fun StepRow(prevLabel: String, nextLabel: String, onPrev: () -> Unit, onNext: () -> Unit, onToday: (() -> Unit)?) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = onPrev) { Text("‹  $prevLabel") }
+        Spacer(Modifier.weight(1f))
+        if (onToday != null) TextButton(onClick = onToday) { Text("Today") }
+        Spacer(Modifier.weight(1f))
+        TextButton(onClick = onNext) { Text("$nextLabel  ›") }
     }
 }
