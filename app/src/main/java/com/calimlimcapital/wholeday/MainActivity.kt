@@ -671,21 +671,28 @@ fun CalendarScreen(
                         )
                     }
                 }
-                if (!isGrid && events != null && byDay.isEmpty()) {
-                    item {
-                        Text(
-                            if (clashesOnly) "No clashes. Nice." else "Nothing here yet. Tap Add event to plan something.",
-                            color = Grey,
-                        )
-                    }
+                if (clashesOnly && events != null && byDay.isEmpty()) {
+                    item { Text("No clashes. Nice.", color = Grey) }
                 }
-                if (!isGrid) byDay.forEach { (day, dayEvents) ->
+                // Wholeday view shows every day in the span, even empty ones, so no day seems to go missing.
+                // The clash view only lists days that have clashes.
+                val daysToShow: List<java.time.LocalDate> = when {
+                    isGrid -> emptyList()
+                    clashesOnly -> byDay.keys.toList()
+                    events == null -> emptyList()
+                    else -> generateSequence(firstDay) { it.plusDays(1) }.takeWhile { it.isBefore(dayAfterLast) }.toList()
+                }
+                daysToShow.forEach { day ->
+                    val dayEvents = byDay[day].orEmpty()
                     item(key = "header-$day") {
                         Text(
                             if (day == today) "TODAY" else day.format(dayHeader).uppercase(),
                             fontSize = 12.sp, fontWeight = FontWeight.Normal, color = Grey,
                             modifier = Modifier.padding(top = 4.dp),
                         )
+                    }
+                    if (dayEvents.isEmpty()) {
+                        item(key = "free-$day") { Text("Nothing planned", color = Grey, fontSize = 14.sp) }
                     }
                     items(dayEvents) { ev ->
                         EventCard(
