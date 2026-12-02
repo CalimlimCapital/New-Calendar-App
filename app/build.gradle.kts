@@ -12,8 +12,8 @@ android {
         applicationId = "com.calimlimcapital.wholeday"
         minSdk = 26          // Android 8.0 and newer
         targetSdk = 36       // Google Play requires Android 16 (API 36) for new apps
-        versionCode = 4
-        versionName = "0.4"
+        versionCode = 5
+        versionName = "0.5"
     }
 
     // Wholeday's permanent signing key, supplied by GitHub secrets during cloud builds.
@@ -58,4 +58,5 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("com.google.android.gms:play-services-auth:21.2.0")
+    implementation("androidx.glance:glance-appwidget:1.1.1")
 }

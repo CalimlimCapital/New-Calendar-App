@@ -127,6 +127,8 @@ fun App(themeMode: ThemeMode, onThemeChange: (ThemeMode) -> Unit) {
     var hidden by remember { mutableStateOf(hiddenCalendars(context)) }
     var adding by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<CalendarEvent?>(null) }
+    var searching by remember { mutableStateOf(false) }
+    val widgetScope = rememberCoroutineScope()
     var reloadKey by remember { mutableIntStateOf(0) }
 
     // Make sure tomorrow's 6 AM alert is always set whenever the app is opened.
@@ -136,7 +138,9 @@ fun App(themeMode: ThemeMode, onThemeChange: (ThemeMode) -> Unit) {
             withContext(Dispatchers.IO) {
                 EventAlarms.reconcile(context)
                 EventAlarms.rescheduleAll(context)
+                CalendarChangeJob.schedule(context) // Keeps alarms and the widget in step with calendar changes.
             }
+            TodayWidget.refresh(context)
         }
     }
 
@@ -181,11 +185,17 @@ fun App(themeMode: ThemeMode, onThemeChange: (ThemeMode) -> Unit) {
             }
         }
 
+        searching && editing == null -> SearchScreen(
+            hidden = hidden,
+            onClose = { searching = false; reloadKey++ },
+            onEdit = { editing = it },
+        )
+
         adding || editing != null -> EventEditorScreen(
             existing = editing,
             hidden = hidden,
             onCancel = { adding = false; editing = null },
-            onSaved = { adding = false; editing = null; reloadKey++ },
+            onSaved = { adding = false; editing = null; reloadKey++; widgetScope.launch { TodayWidget.refresh(context) } },
         )
 
         else -> CalendarScreen(
@@ -196,6 +206,7 @@ fun App(themeMode: ThemeMode, onThemeChange: (ThemeMode) -> Unit) {
             onEdit = { editing = it },
             themeMode = themeMode,
             onThemeChange = onThemeChange,
+            onSearch = { searching = true },
             onManageCalendars = {
                 setupDone = false
                 prefs.edit().putBoolean("setupDone", false).apply()
@@ -216,8 +227,8 @@ fun WelcomeScreen(wasDenied: Boolean, onStart: () -> Unit) {
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Spacer(Modifier.height(32.dp))
-                Text("Wholeday Calendar", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Blue)
-                Text("All your calendars.\nOne tap.", fontSize = 36.sp, fontWeight = FontWeight.Bold, lineHeight = 40.sp)
+                Text("Wholeday Calendar", fontSize = 14.sp, fontWeight = FontWeight.Normal, color = Blue)
+                Text("All your calendars.\nOne tap.", fontSize = 36.sp, fontWeight = FontWeight.Normal, lineHeight = 40.sp)
                 Text(
                     "Gmail, Outlook, work and family calendars in one place. " +
                         "No extra sign-ins: we use the accounts already on your phone.",
@@ -265,7 +276,7 @@ fun FoundScreen(hidden: Set<String>, onToggle: (Long) -> Unit, onDone: () -> Uni
                     list.isEmpty() -> "No calendars on this phone yet"
                     else -> "We found ${list.size} calendars on your phone"
                 },
-                fontSize = 28.sp, fontWeight = FontWeight.Bold, lineHeight = 32.sp,
+                fontSize = 28.sp, fontWeight = FontWeight.Normal, lineHeight = 32.sp,
             )
             Text("Untick any you'd rather hide. You can change this later.")
 
@@ -278,7 +289,7 @@ fun FoundScreen(hidden: Set<String>, onToggle: (Long) -> Unit, onDone: () -> Uni
                         ColorDot(cal.color, 14)
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(cal.name, fontWeight = FontWeight.SemiBold)
+                            Text(cal.name, fontWeight = FontWeight.Normal)
                             Text(cal.account, fontSize = 13.sp, color = Grey)
                         }
                         Checkbox(checked = cal.id.toString() !in hidden, onCheckedChange = { onToggle(cal.id) })
@@ -310,7 +321,7 @@ private fun formatTime(millis: Long) = Instant.ofEpochMilli(millis).atZone(ZoneI
 /** The time spans the dropdown offers. */
 enum class ViewRange(val menuLabel: String) {
     WEEK_1("1 week"), WEEK_2("2 weeks"), WEEK_3("3 weeks"), MONTH_1("1 month"),
-    NEXT_MONTH("Next month"), LAST_MONTH("Last month");
+    NEXT_MONTH("Next month"), LAST_MONTH("Last month"), MONTH_GRID("Month calendar");
 
     /** First day shown, and the day after the last one shown. */
     fun span(today: LocalDate): Pair<LocalDate, LocalDate> = when (this) {
@@ -320,6 +331,7 @@ enum class ViewRange(val menuLabel: String) {
         MONTH_1 -> today to today.plusMonths(1)
         NEXT_MONTH -> today.withDayOfMonth(1).plusMonths(1).let { it to it.plusMonths(1) }
         LAST_MONTH -> today.withDayOfMonth(1).minusMonths(1).let { it to it.plusMonths(1) }
+        MONTH_GRID -> today.withDayOfMonth(1).let { it to it.plusMonths(1) }
     }
 
     fun title(today: LocalDate): String = when (this) {
@@ -327,7 +339,7 @@ enum class ViewRange(val menuLabel: String) {
         WEEK_2 -> "Next 2 weeks"
         WEEK_3 -> "Next 3 weeks"
         MONTH_1 -> "Coming month"
-        NEXT_MONTH, LAST_MONTH -> span(today).first.format(DateTimeFormatter.ofPattern("MMMM yyyy"))
+        NEXT_MONTH, LAST_MONTH, MONTH_GRID -> span(today).first.format(DateTimeFormatter.ofPattern("MMMM yyyy"))
     }
 }
 
@@ -340,6 +352,7 @@ fun CalendarScreen(
     onEdit: (CalendarEvent) -> Unit,
     themeMode: ThemeMode,
     onThemeChange: (ThemeMode) -> Unit,
+    onSearch: () -> Unit,
     onManageCalendars: () -> Unit,
     onChanged: () -> Unit,
 ) {
@@ -353,14 +366,20 @@ fun CalendarScreen(
     var rangeMenu by remember { mutableStateOf(false) }
     var settingsMenu by remember { mutableStateOf(false) }
     var clashesOnly by remember { mutableStateOf(false) }
+    var monthOffset by remember { mutableIntStateOf(0) }
+    var selectedDay by remember { mutableStateOf(LocalDate.now()) }
     var calendars by remember { mutableStateOf<List<PhoneCalendar>>(emptyList()) }
     var events by remember { mutableStateOf<List<CalendarEvent>?>(null) }
     var selected by remember { mutableStateOf<CalendarEvent?>(null) }
 
     val today = LocalDate.now()
-    val (firstDay, dayAfterLast) = range.span(today)
+    val isGrid = range == ViewRange.MONTH_GRID && !clashesOnly
+    val gridMonth = monthFor(today, monthOffset)
+    val (firstDay, dayAfterLast) =
+        if (range == ViewRange.MONTH_GRID) gridMonth.atDay(1) to gridMonth.atDay(1).plusMonths(1) else range.span(today)
+    val title = if (range == ViewRange.MONTH_GRID) gridMonth.atDay(1).format(DateTimeFormatter.ofPattern("MMMM yyyy")) else range.title(today)
 
-    LaunchedEffect(reloadKey, range) {
+    LaunchedEffect(reloadKey, range, monthOffset) {
         val zone = ZoneId.systemDefault()
         val start = firstDay.atStartOfDay(zone).toInstant().toEpochMilli()
         val end = dayAfterLast.atStartOfDay(zone).toInstant().toEpochMilli()
@@ -390,7 +409,7 @@ fun CalendarScreen(
         floatingActionButton = {
             if (!clashesOnly) {
                 ExtendedFloatingActionButton(onClick = onAdd, containerColor = Blue, contentColor = MaterialTheme.colorScheme.onPrimary) {
-                    Text("+  Add event", fontWeight = FontWeight.SemiBold)
+                    Text("+  Add event", fontWeight = FontWeight.Normal)
                 }
             }
         },
@@ -403,15 +422,15 @@ fun CalendarScreen(
                         TextButton(onClick = { clashesOnly = false }) { Text("Back to all events") }
                     }
                     Text(
-                        "${range.title(today)}: every event that overlaps another. Tap one to edit or delete it.",
+                        "$title: every event that overlaps another. Tap one to edit or delete it.",
                         fontSize = 14.sp, color = Grey,
                     )
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.weight(1f)) {
                             Text(
-                                range.title(today) + "  ▾",
-                                fontSize = 26.sp, fontWeight = FontWeight.Bold,
+                                title + "  ▾",
+                                fontSize = 26.sp, fontWeight = FontWeight.Normal,
                                 modifier = Modifier.clickable { rangeMenu = true },
                             )
                             DropdownMenu(expanded = rangeMenu, onDismissRequest = { rangeMenu = false }) {
@@ -422,6 +441,8 @@ fun CalendarScreen(
                                         },
                                         onClick = {
                                             range = r
+                                            monthOffset = 0
+                                            selectedDay = LocalDate.now()
                                             rangeMenu = false
                                             prefs.edit().putString("range", r.name).apply()
                                         },
@@ -437,7 +458,7 @@ fun CalendarScreen(
                                     onClick = { settingsMenu = false; onManageCalendars() },
                                 )
                                 Text(
-                                    "Appearance", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Grey,
+                                    "Appearance", fontSize = 12.sp, fontWeight = FontWeight.Normal, color = Grey,
                                     modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 4.dp),
                                 )
                                 ThemeMode.entries.forEach { mode ->
@@ -464,6 +485,15 @@ fun CalendarScreen(
                             )
                         }
                     }
+                    Text(
+                        "Search events",
+                        color = Grey,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(SoftBackground, RoundedCornerShape(24.dp))
+                            .clickable(onClick = onSearch)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                    )
                     if (clashCount > 0) {
                         Row(
                             Modifier
@@ -475,7 +505,7 @@ fun CalendarScreen(
                         ) {
                             Text(
                                 if (clashCount == 1) "1 clash coming up." else "$clashCount clashes coming up.",
-                                color = Red, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+                                color = Red, fontWeight = FontWeight.Bold, fontSize = 14.sp,
                                 modifier = Modifier.weight(1f),
                             )
                             Text("See them  ›", color = Red, fontWeight = FontWeight.Bold, fontSize = 14.sp)
@@ -488,7 +518,39 @@ fun CalendarScreen(
                 contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (events != null && byDay.isEmpty()) {
+                if (isGrid) {
+                    item(key = "grid") {
+                        MonthGrid(
+                            month = gridMonth,
+                            today = today,
+                            selected = selectedDay,
+                            dotsByDay = byDay.mapValues { (_, evs) -> evs.map { it.color } },
+                            clashDays = byDay.filterValues { evs -> evs.any { it in conflicts } }.keys,
+                            onPrev = { monthOffset--; selectedDay = monthFor(today, monthOffset).atDay(1) },
+                            onNext = { monthOffset++; selectedDay = monthFor(today, monthOffset).atDay(1) },
+                            onSelect = { selectedDay = it },
+                        )
+                    }
+                    item(key = "grid-day") {
+                        Text(
+                            (if (selectedDay == today) "TODAY" else selectedDay.format(dayHeader).uppercase()),
+                            fontSize = 12.sp, color = Grey, modifier = Modifier.padding(top = 12.dp),
+                        )
+                    }
+                    val dayEvents = byDay[selectedDay].orEmpty()
+                    if (dayEvents.isEmpty()) item(key = "grid-empty") { Text("Nothing on this day.", color = Grey) }
+                    items(dayEvents) { ev ->
+                        EventCard(
+                            ev = ev,
+                            day = selectedDay,
+                            calendarName = calendarsById[ev.calendarId]?.name ?: "",
+                            clashesWith = conflicts[ev].orEmpty(),
+                            alarmTimes = savedAlarms.filter { it.eventId == ev.eventId && it.eventBegin == ev.begin }.map { it.ringAt },
+                            onClick = { selected = ev },
+                        )
+                    }
+                }
+                if (!isGrid && events != null && byDay.isEmpty()) {
                     item {
                         Text(
                             if (clashesOnly) "No clashes. Nice." else "Nothing here yet. Tap Add event to plan something.",
@@ -496,11 +558,11 @@ fun CalendarScreen(
                         )
                     }
                 }
-                byDay.forEach { (day, dayEvents) ->
+                if (!isGrid) byDay.forEach { (day, dayEvents) ->
                     item(key = "header-$day") {
                         Text(
                             if (day == today) "TODAY" else day.format(dayHeader).uppercase(),
-                            fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Grey,
+                            fontSize = 12.sp, fontWeight = FontWeight.Normal, color = Grey,
                             modifier = Modifier.padding(top = 4.dp),
                         )
                     }
@@ -536,7 +598,7 @@ fun CalendarScreen(
 @Composable
 fun EndOfDay() {
     Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp)) {
-        Text("End of Day", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Grey)
+        Text("End of Day", fontSize = 11.sp, fontWeight = FontWeight.Normal, color = Grey)
         Spacer(Modifier.height(4.dp))
         Box(Modifier.fillMaxWidth().height(4.dp).background(MaterialTheme.colorScheme.onSurface, RoundedCornerShape(2.dp)))
     }
@@ -566,21 +628,21 @@ fun EventCard(
                     day != ev.startDate() -> "Ongoing"
                     else -> formatTime(ev.begin)
                 },
-                modifier = Modifier.width(76.dp), fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+                modifier = Modifier.width(76.dp), fontWeight = FontWeight.Normal, fontSize = 14.sp,
                 color = if (clash) Red else Color.Unspecified,
             )
             ColorDot(ev.color, 10)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(ev.title, fontWeight = FontWeight.SemiBold)
+                Text(ev.title, fontWeight = FontWeight.Normal)
                 Text(calendarName, fontSize = 12.sp, color = Grey)
                 if (clash) {
-                    Text("Clashes with ${clashesWith.first().title}", fontSize = 12.sp, color = Red, fontWeight = FontWeight.SemiBold)
+                    Text("Clashes with ${clashesWith.first().title}", fontSize = 12.sp, color = Red, fontWeight = FontWeight.Bold)
                 }
                 if (alarmTimes.isNotEmpty()) {
                     Text(
                         "Alarm " + alarmTimes.joinToString(", ") { EventAlarms.timeText(it) },
-                        fontSize = 12.sp, color = Blue, fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp, color = Blue, fontWeight = FontWeight.Normal,
                     )
                 }
             }
@@ -691,12 +753,12 @@ fun EventDetails(
                 clashesWith.forEach { other ->
                     Text(
                         "Clashes with ${other.title} (${formatTime(other.begin)} – ${formatTime(other.end)})",
-                        color = Red, fontWeight = FontWeight.SemiBold,
+                        color = Red, fontWeight = FontWeight.Bold,
                     )
                 }
                 alarms.forEach { alarm ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Alarm: ${EventAlarms.dayTimeText(alarm.ringAt)}", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text("Alarm: ${EventAlarms.dayTimeText(alarm.ringAt)}", fontWeight = FontWeight.Normal, modifier = Modifier.weight(1f))
                         TextButton(onClick = {
                             EventAlarms.remove(context, alarm.id)
                             alarms = EventAlarms.forEvent(context, ev)
@@ -802,6 +864,29 @@ fun EventEditorScreen(existing: CalendarEvent?, hidden: Set<String>, onCancel: (
     var error by remember { mutableStateOf<String?>(null) }
     var clashWarning by remember { mutableStateOf<List<CalendarEvent>?>(null) }
     var saving by remember { mutableStateOf(false) }
+    var quickText by remember { mutableStateOf("") }
+    var findingFreeTime by remember { mutableStateOf(false) }
+    // Alarm chosen on this screen: minutes before (timed events), or (days from, minute of day) for all-day events.
+    var alarmMinutes by remember { mutableStateOf<Int?>(null) }
+    var allDayAlarm by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var alarmMenu by remember { mutableStateOf(false) }
+    val canSetAlarm = existing == null || !existing.isRepeating
+
+    /** Quick add: fill the form from a sentence like "Lunch with Sam Friday 1pm". */
+    fun applyQuickAdd(text: String) {
+        val r = parseQuickAdd(text)
+        title = r.title
+        if (r.allDay) allDay = true
+        val length = when {
+            r.minutes != null -> java.time.Duration.ofMinutes(r.minutes.toLong())
+            r.start != null && r.end != null ->
+                java.time.Duration.between(r.start, r.end).let { if (it.isNegative || it.isZero) it.plusDays(1) else it }
+            else -> java.time.Duration.between(start, end).let { if (it.isNegative || it.isZero) java.time.Duration.ofHours(1) else it }
+        }
+        val newStart = (r.date ?: start.toLocalDate()).atTime(r.start ?: start.toLocalTime())
+        start = newStart
+        end = newStart.plus(length)
+    }
 
     LaunchedEffect(Unit) {
         val all = withContext(Dispatchers.IO) { PhoneCalendarReader.calendars(context) }.filter { it.canWrite }
@@ -831,15 +916,32 @@ fun EventEditorScreen(existing: CalendarEvent?, hidden: Set<String>, onCancel: (
         val rrule = if (canSetRepeat) rule?.toRRule(start, allDay) else null
         saving = true
         scope.launch {
-            val ok = withContext(Dispatchers.IO) {
+            // The saved event's id, so an alarm chosen here can be attached to it.
+            val savedId: Long? = withContext(Dispatchers.IO) {
                 when {
                     existing == null -> PhoneCalendarWriter.addEvent(
                         context, calendarId!!, title, startMillis, endMillis, allDay, location, rrule)
-                    existing.isRepeating -> PhoneCalendarWriter.updateOneOccurrence(
-                        context, existing.eventId, existing.begin, title, startMillis, endMillis, allDay, location)
-                    else -> PhoneCalendarWriter.updateEvent(
-                        context, existing.eventId, title, startMillis, endMillis, allDay, location, rrule)
+                    existing.isRepeating -> existing.eventId.takeIf {
+                        PhoneCalendarWriter.updateOneOccurrence(
+                            context, existing.eventId, existing.begin, title, startMillis, endMillis, allDay, location)
+                    }
+                    else -> existing.eventId.takeIf {
+                        PhoneCalendarWriter.updateEvent(
+                            context, existing.eventId, title, startMillis, endMillis, allDay, location, rrule)
+                    }
                 }
+            }
+            val ok = savedId != null
+            if (ok && canSetAlarm && (alarmMinutes != null || allDayAlarm != null)) {
+                val saved = CalendarEvent(
+                    eventId = savedId!!, title = title.trim(), begin = startMillis, end = endMillis, allDay = allDay,
+                    calendarId = calendarId ?: 0, color = 0, location = location, description = "", isRepeating = rrule != null,
+                )
+                val added = withContext(Dispatchers.IO) {
+                    if (allDay) allDayAlarm?.let { EventAlarms.addAllDay(context, saved, it.first, it.second) }
+                    else alarmMinutes?.let { EventAlarms.add(context, saved, it) }
+                }
+                if (added == null) Toast.makeText(context, "The alarm time has already passed, so no alarm was set.", Toast.LENGTH_LONG).show()
             }
             if (ok && existing != null) withContext(Dispatchers.IO) { EventAlarms.reconcile(context) } // Alarms follow the edit.
             saving = false
@@ -872,6 +974,15 @@ fun EventEditorScreen(existing: CalendarEvent?, hidden: Set<String>, onCancel: (
                 }
             }
             if (clashes.isEmpty()) save() else clashWarning = clashes
+        }
+    }
+
+    if (findingFreeTime) {
+        val length = java.time.Duration.between(start, end).let { if (it.isNegative || it.isZero) java.time.Duration.ofHours(1) else it }
+        FreeTimeDialog(length = length, hidden = hidden, onDismiss = { findingFreeTime = false }) { slot ->
+            findingFreeTime = false
+            start = slot
+            end = slot.plus(length)
         }
     }
 
@@ -910,7 +1021,7 @@ fun EventEditorScreen(existing: CalendarEvent?, hidden: Set<String>, onCancel: (
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     if (existing == null) "New event" else "Edit event",
-                    fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
+                    fontSize = 28.sp, fontWeight = FontWeight.Normal, modifier = Modifier.weight(1f),
                 )
                 TextButton(onClick = onCancel) { Text("Cancel") }
             }
@@ -923,6 +1034,18 @@ fun EventEditorScreen(existing: CalendarEvent?, hidden: Set<String>, onCancel: (
                 )
             }
 
+            if (existing == null) {
+                OutlinedTextField(
+                    value = quickText,
+                    onValueChange = { quickText = it; applyQuickAdd(it) },
+                    label = { Text("Quick add") },
+                    placeholder = { Text("Lunch with Sam Friday 1pm") },
+                    supportingText = { Text("Type it the way you'd say it. The fields below fill in as you type.") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
             OutlinedTextField(
                 value = title, onValueChange = { title = it },
                 label = { Text("What's happening?") }, singleLine = true,
@@ -930,7 +1053,7 @@ fun EventEditorScreen(existing: CalendarEvent?, hidden: Set<String>, onCancel: (
             )
 
             if (existing == null) {
-                Text("Add to", fontWeight = FontWeight.SemiBold)
+                Text("Add to", fontWeight = FontWeight.Normal)
                 if (writable.isEmpty()) Text("None of your calendars accept new events.", color = Grey)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(writable, key = { it.id }) { cal ->
@@ -945,12 +1068,12 @@ fun EventEditorScreen(existing: CalendarEvent?, hidden: Set<String>, onCancel: (
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("All day", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text("All day", fontWeight = FontWeight.Normal, modifier = Modifier.weight(1f))
                 Switch(checked = allDay, onCheckedChange = { allDay = it })
             }
 
             // Starts
-            Text(if (allDay) "First day" else "Starts", fontWeight = FontWeight.SemiBold)
+            Text(if (allDay) "First day" else "Starts", fontWeight = FontWeight.Normal)
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedButton(
                     onClick = { pickDate(start.toLocalDate()) { moveStart(it.atTime(start.toLocalTime())) } },
@@ -965,7 +1088,7 @@ fun EventEditorScreen(existing: CalendarEvent?, hidden: Set<String>, onCancel: (
             }
 
             // Ends (can be a later day, so events can run past midnight)
-            Text(if (allDay) "Last day" else "Ends", fontWeight = FontWeight.SemiBold)
+            Text(if (allDay) "Last day" else "Ends", fontWeight = FontWeight.Normal)
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedButton(
                     onClick = { pickDate(end.toLocalDate()) { end = it.atTime(end.toLocalTime()) } },
@@ -989,11 +1112,53 @@ fun EventEditorScreen(existing: CalendarEvent?, hidden: Set<String>, onCancel: (
                 Text("Ends the next day or later.", fontSize = 13.sp, color = Grey)
             }
 
+            if (!allDay) {
+                OutlinedButton(onClick = { findingFreeTime = true }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                    Text("Find a free time")
+                }
+            }
+
             if (canSetRepeat) {
-                Text("Repeat", fontWeight = FontWeight.SemiBold)
+                Text("Repeat", fontWeight = FontWeight.Normal)
                 RepeatPicker(start.toLocalDate(), repeatPreset, customRepeat) { p, r ->
                     repeatPreset = p
                     customRepeat = r
+                }
+            }
+
+            if (canSetAlarm) {
+                Text("Alarm")
+                val alarmLabel = if (allDay) {
+                    allDayAlarm?.let { (d, m) ->
+                        EventAlarms.allDayChoices.firstOrNull { it.first == d && it.second == m }?.third
+                            ?: "On the day at " + LocalTime.of(m / 60, m % 60).format(timeButtonFormat)
+                    } ?: "No alarm"
+                } else {
+                    alarmMinutes?.let { m -> EventAlarms.choices.firstOrNull { it.first == m }?.second } ?: "No alarm"
+                }
+                Box {
+                    OutlinedButton(onClick = { alarmMenu = true }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                        Text("$alarmLabel  ▾")
+                    }
+                    DropdownMenu(expanded = alarmMenu, onDismissRequest = { alarmMenu = false }) {
+                        DropdownMenuItem(text = { Text("No alarm") }, onClick = {
+                            alarmMenu = false; alarmMinutes = null; allDayAlarm = null
+                        })
+                        if (allDay) {
+                            EventAlarms.allDayChoices.forEach { (d, m, label) ->
+                                DropdownMenuItem(text = { Text(label) }, onClick = { alarmMenu = false; allDayAlarm = d to m })
+                            }
+                            DropdownMenuItem(text = { Text("On the day at a custom time…") }, onClick = {
+                                alarmMenu = false
+                                TimePickerDialog(context, { _, h, min -> allDayAlarm = 0 to (h * 60 + min) },
+                                    8, 0, DateFormat.is24HourFormat(context)).show()
+                            })
+                        } else {
+                            EventAlarms.choices.forEach { (m, label) ->
+                                DropdownMenuItem(text = { Text(label) }, onClick = { alarmMenu = false; alarmMinutes = m })
+                            }
+                        }
+                    }
                 }
             }
 

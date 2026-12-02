@@ -209,7 +209,7 @@ fun CustomRepeatDialog(start: LocalDate, initial: RepeatRule, onDismiss: () -> U
         title = { Text("Custom repeat") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text("Repeat every", fontWeight = FontWeight.SemiBold)
+                Text("Repeat every", fontWeight = FontWeight.Normal)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = intervalText, onValueChange = { intervalText = it.filter(Char::isDigit).take(2) },
@@ -229,7 +229,7 @@ fun CustomRepeatDialog(start: LocalDate, initial: RepeatRule, onDismiss: () -> U
                 }
 
                 if (freq == Freq.WEEKLY) {
-                    Text("Repeat on", fontWeight = FontWeight.SemiBold)
+                    Text("Repeat on", fontWeight = FontWeight.Normal)
                     val order = listOf(DayOfWeek.SUNDAY) + DayOfWeek.values().filter { it != DayOfWeek.SUNDAY }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         order.forEach { d ->
@@ -244,7 +244,7 @@ fun CustomRepeatDialog(start: LocalDate, initial: RepeatRule, onDismiss: () -> U
                                 Text(
                                     d.getDisplayName(TextStyle.NARROW, Locale.getDefault()),
                                     color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = FontWeight.SemiBold,
+                                    fontWeight = FontWeight.Normal,
                                 )
                             }
                         }
@@ -256,7 +256,7 @@ fun CustomRepeatDialog(start: LocalDate, initial: RepeatRule, onDismiss: () -> U
                     RadioRow("Monthly on ${weekdayOfMonthText(start)}", byWeekday) { byWeekday = true }
                 }
 
-                Text("Ends", fontWeight = FontWeight.SemiBold)
+                Text("Ends", fontWeight = FontWeight.Normal)
                 RadioRow("Never", endsMode == 0) { endsMode = 0 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     RadioRow("On", endsMode == 1) { endsMode = 1 }

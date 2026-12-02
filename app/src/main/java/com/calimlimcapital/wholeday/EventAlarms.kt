@@ -398,12 +398,13 @@ class AlarmRingActivity : ComponentActivity() {
 
 /**
  * Wakes up whenever anything in the phone's calendars changes (in Wholeday, Google Calendar,
- * Outlook…) and moves or removes alarms to match.
+ * Outlook…), moves or removes alarms to match, and refreshes the home screen widget.
  */
 class CalendarChangeJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         Thread {
             runCatching { EventAlarms.reconcile(applicationContext) }
+            runCatching { kotlinx.coroutines.runBlocking { TodayWidget.refresh(applicationContext) } }
             schedule(applicationContext) // Each trigger fires once, so listen again.
             jobFinished(params, false)
         }.start()
@@ -416,7 +417,6 @@ class CalendarChangeJob : JobService() {
         private const val JOB_ID = 4201
 
         fun schedule(context: Context) {
-            if (EventAlarms.all(context).isEmpty()) return
             val job = JobInfo.Builder(JOB_ID, ComponentName(context, CalendarChangeJob::class.java))
                 .addTriggerContentUri(
                     JobInfo.TriggerContentUri(CalendarContract.CONTENT_URI, JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS)

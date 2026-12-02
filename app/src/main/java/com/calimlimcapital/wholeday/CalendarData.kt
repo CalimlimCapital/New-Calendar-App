@@ -99,7 +99,10 @@ object PhoneCalendarReader {
         return result
     }
 
-    fun events(context: Context, fromMillis: Long, toMillis: Long): List<CalendarEvent> {
+    fun events(
+        context: Context, fromMillis: Long, toMillis: Long,
+        selection: String? = null, selectionArgs: Array<String>? = null,
+    ): List<CalendarEvent> {
         val uri = Instances.CONTENT_URI.buildUpon().also {
             ContentUris.appendId(it, fromMillis)
             ContentUris.appendId(it, toMillis)
@@ -117,7 +120,7 @@ object PhoneCalendarReader {
             Instances.RRULE,
         )
         val result = mutableListOf<CalendarEvent>()
-        context.contentResolver.query(uri, columns, null, null, "${Instances.BEGIN} ASC")?.use { c ->
+        context.contentResolver.query(uri, columns, selection, selectionArgs, "${Instances.BEGIN} ASC")?.use { c ->
             while (c.moveToNext()) {
                 result += CalendarEvent(
                     eventId = c.getLong(0),
@@ -172,11 +175,11 @@ object PhoneCalendarWriter {
         allDay: Boolean,
         location: String,
         rrule: String? = null,
-    ): Boolean {
+    ): Long? {
         val values = details(title, startMillis, endMillis, allDay, location, rrule).apply {
             put(Events.CALENDAR_ID, calendarId)
         }
-        return context.contentResolver.insert(Events.CONTENT_URI, values) != null
+        return context.contentResolver.insert(Events.CONTENT_URI, values)?.let { ContentUris.parseId(it) }
     }
 
     /** Changes a one-off event (and can turn it into a repeating one). */
