@@ -172,7 +172,10 @@ fun App(themeMode: ThemeMode, onThemeChange: (ThemeMode) -> Unit) {
     when {
         !hasAccess -> WelcomeScreen(wasDenied) { askForAccess.launch(calendarPermissions) }
 
-        !setupDone -> FoundScreen(hidden, toggle) {
+        !setupDone -> FoundScreen(hidden, toggle, onSetHidden = { newHidden ->
+            hidden = newHidden
+            prefs.edit().putStringSet("hidden", newHidden).apply()
+        }) {
             setupDone = true
             prefs.edit().putBoolean("setupDone", true).apply()
             // Ask once whether we may send the morning clash alert.
@@ -256,7 +259,12 @@ fun WelcomeScreen(wasDenied: Boolean, onStart: () -> Unit) {
 // ---------- Screen 2: Calendars we found ----------
 
 @Composable
-fun FoundScreen(hidden: Set<String>, onToggle: (Long) -> Unit, onDone: () -> Unit) {
+fun FoundScreen(
+    hidden: Set<String>,
+    onToggle: (Long) -> Unit,
+    onSetHidden: (Set<String>) -> Unit,
+    onDone: () -> Unit,
+) {
     val context = LocalContext.current
     var calendars by remember { mutableStateOf<List<PhoneCalendar>?>(null) }
     var reloadCount by remember { mutableIntStateOf(0) }
@@ -280,6 +288,33 @@ fun FoundScreen(hidden: Set<String>, onToggle: (Long) -> Unit, onDone: () -> Uni
                 fontSize = 28.sp, fontWeight = FontWeight.Normal, lineHeight = 32.sp,
             )
             Text("Untick any you'd rather hide. You can change this later.")
+
+            // "Select all": ticks or unticks every calendar at once. Shows a dash when only some are ticked.
+            if (!list.isNullOrEmpty()) {
+                val ids = list.map { it.id.toString() }
+                val shownCount = ids.count { it !in hidden }
+                val state = when (shownCount) {
+                    ids.size -> androidx.compose.ui.state.ToggleableState.On
+                    0 -> androidx.compose.ui.state.ToggleableState.Off
+                    else -> androidx.compose.ui.state.ToggleableState.Indeterminate
+                }
+                val selectAll = {
+                    // All ticked → untick all. Otherwise → tick all.
+                    onSetHidden(if (shownCount == ids.size) hidden + ids else hidden - ids.toSet())
+                }
+                Row(
+                    Modifier.fillMaxWidth().clickable(onClick = selectAll).padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        if (shownCount == ids.size) "Untick all" else "Tick all",
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("$shownCount of ${ids.size} shown", color = Grey, fontSize = 13.sp)
+                    androidx.compose.material3.TriStateCheckbox(state = state, onClick = selectAll)
+                }
+                androidx.compose.material3.HorizontalDivider()
+            }
 
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(list ?: emptyList(), key = { it.id }) { cal ->
