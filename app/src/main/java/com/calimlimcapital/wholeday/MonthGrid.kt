@@ -57,7 +57,7 @@ fun CalendarGrid(
         Row(Modifier.fillMaxWidth()) {
             for (i in 0 until 7) {
                 Text(
-                    gridStart.plusDays(i.toLong()).dayOfWeek.getDisplayName(java.time.format.TextStyle.NARROW, java.util.Locale.getDefault()),
+                    gridStart.plusDays(i.toLong()).dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.getDefault()), // "Wed", not "W": clearer when weeks start mid-week
                     color = Grey, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.weight(1f),
                 )
             }
